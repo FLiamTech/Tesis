@@ -85,8 +85,8 @@ def obtener_ultima_lectura(dispositivo_id: str = "modulo_piloto_01"):
 # 3. Obtener historial reciente (Graficas de Recharts)
 @app.get("/api/lecturas/historial")
 def obtener_historial(dispositivo_id: str = "modulo_piloto_01", limite: int = 50):
-    cursor = col_lecturas(
-        {"dispositivo_id": dispositivo_id},
+    cursor = col_lecturas.find(
+        {"dispositivo_id": dispositivo_id}
     ).sort("timestamp", DESCENDING).limit(limite)
 
     historial = []
@@ -129,7 +129,7 @@ def actualizar_configuracion(nueva_config: ConfiguracionIn, dispositivo_id: str 
 
     col_config.update_one(
         {"dispositivo_id": dispositivo_id},
-        {"set": datos},
+        {"$set": datos},
         upsert=True
     )
     return {"status": "configuracion_actualizada", "config": datos}
