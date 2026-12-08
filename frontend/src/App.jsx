@@ -22,18 +22,65 @@ import {
   Sprout,
   Activity,
   ShieldAlert,
+  LogOut,
 } from 'lucide-react';
 
-// En local usa FastAPI; al desplegar en Vercel tomará VITE_API_URL automáticamente
-const API_URL = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000';
-const DISPOSITIVO_ID = 'modulo_piloto_01';
+import Login from './Login.jsx';
+import { fetchAutenticado, guardarSesion, leerSesion, cerrarSesion } from './api.js';
 
 const PRESETS_VARIEDAD = {
   Freedom: { humedad_min: 40, humedad_max: 60 },
   Mondial: { humedad_min: 45, humedad_max: 65 },
 };
 
+// Formatear hora UTC a hora local (HH:MM:SS)
+const formatearHora = (isoString) => {
+  if (!isoString) return '--:--:--';
+  const fecha = new Date(isoString.endsWith('Z') ? isoString : `${isoString}Z`);
+  return fecha.toLocaleTimeString('es-EC', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+};
+
+// ---------------------------------------------------------------------------
+// Componente raíz: decide entre Login y Dashboard según la sesión guardada
+// ---------------------------------------------------------------------------
 export default function App() {
+  const [sesion, setSesion] = useState(() => leerSesion());
+
+  // api.js emite este evento cuando el backend responde 401 (token vencido o inválido)
+  useEffect(() => {
+    const alExpirar = () => setSesion(null);
+    window.addEventListener('sesion-expirada', alExpirar);
+    return () => window.removeEventListener('sesion-expirada', alExpirar);
+  }, []);
+
+  const handleSesionIniciada = (nuevaSesion) => {
+    guardarSesion(nuevaSesion);
+    setSesion(nuevaSesion);
+  };
+
+  const handleCerrarSesion = () => {
+    cerrarSesion();
+    setSesion(null);
+  };
+
+  if (!sesion?.token) {
+    return <Login onSesionIniciada={handleSesionIniciada} />;
+  }
+
+  return <Dashboard sesion={sesion} onCerrarSesion={handleCerrarSesion} />;
+}
+
+// ---------------------------------------------------------------------------
+// Dashboard (solo se monta con sesión válida)
+// ---------------------------------------------------------------------------
+function Dashboard({ sesion, onCerrarSesion }) {
+  // El backend toma el dispositivo desde el usuario autenticado; aquí es solo informativo
+  const dispositivoId = sesion.dispositivos?.[0] ?? 'modulo_piloto_01';
+
   const [ultima, setUltima] = useState(null);
   const [historial, setHistorial] = useState([]);
   const [conectado, setConectado] = useState(false);
@@ -49,21 +96,10 @@ export default function App() {
     valvula_manual: false,
   });
 
-  // Formatear hora UTC a hora local (HH:MM:SS)
-  const formatearHora = (isoString) => {
-    if (!isoString) return '--:--:--';
-    const fecha = new Date(isoString.endsWith('Z') ? isoString : `${isoString}Z`);
-    return fecha.toLocaleTimeString('es-EC', {
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-    });
-  };
-
   // Cargar configuración inicial una sola vez
   const cargarConfiguracion = useCallback(async () => {
     try {
-      const res = await fetch(`${API_URL}/api/configuracion?dispositivo_id=${DISPOSITIVO_ID}`);
+      const res = await fetchAutenticado('/api/configuracion');
       if (!res.ok) return;
       const data = await res.json();
       setConfig({
@@ -82,8 +118,8 @@ export default function App() {
   const cargarTelemetria = useCallback(async () => {
     try {
       const [resUltima, resHist] = await Promise.all([
-        fetch(`${API_URL}/api/lecturas/ultima?dispositivo_id=${DISPOSITIVO_ID}`),
-        fetch(`${API_URL}/api/lecturas/historial?dispositivo_id=${DISPOSITIVO_ID}&limite=30`),
+        fetchAutenticado('/api/lecturas/ultima'),
+        fetchAutenticado('/api/lecturas/historial?limite=30'),
       ]);
 
       if (resUltima.ok) {
@@ -123,7 +159,7 @@ export default function App() {
     setGuardando(true);
     setMensaje('');
     try {
-      const res = await fetch(`${API_URL}/api/configuracion?dispositivo_id=${DISPOSITIVO_ID}`, {
+      const res = await fetchAutenticado('/api/configuracion', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -139,6 +175,11 @@ export default function App() {
         setConfig(payload);
         setMensaje('✅ Configuración enviada al nodo IoT.');
         setTimeout(() => setMensaje(''), 3000);
+      } else if (res.status === 403) {
+        setMensaje('⛔ No tienes permiso sobre este dispositivo.');
+      } else if (res.status !== 401) {
+        // En 401 api.js ya cierra la sesión y App vuelve al login
+        setMensaje('❌ El servidor rechazó la configuración.');
       }
     } catch (err) {
       console.error('Error guardando configuración:', err);
@@ -196,13 +237,13 @@ export default function App() {
                 Invernadero IoT — Cultivo de Rosas
               </h1>
               <p className="text-sm text-slate-400">
-                Nodo: <span className="text-slate-200 font-mono">{DISPOSITIVO_ID}</span> •
+                Nodo: <span className="text-slate-200 font-mono">{dispositivoId}</span> •
                 Variedad activa: <span className="text-rose-400 font-semibold">{config.variedad}</span>
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-4 flex-wrap">
             <div className="text-right text-xs text-slate-400">
               <div>Última lectura</div>
               <div className="font-mono text-slate-200 text-sm">
@@ -223,6 +264,22 @@ export default function App() {
               />
               {conectado ? 'En línea' : 'Sin conexión'}
             </span>
+
+            {/* Usuario y cierre de sesión */}
+            <div className="flex items-center gap-3 pl-4 border-l border-slate-800">
+              <div className="text-right text-xs text-slate-400">
+                <div>Sesión</div>
+                <div className="text-slate-200 text-sm font-medium">{sesion.nombre}</div>
+              </div>
+              <button
+                onClick={onCerrarSesion}
+                title="Cerrar sesión"
+                className="inline-flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition cursor-pointer"
+              >
+                <LogOut className="w-4 h-4" />
+                Cerrar sesión
+              </button>
+            </div>
           </div>
         </header>
 

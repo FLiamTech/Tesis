@@ -1,11 +1,20 @@
+import os
 import time
 import random
 import requests
+from dotenv import load_dotenv
+
+load_dotenv()
 
 API_URL = "http://127.0.0.1:8000"
 DISPOSITIVO_ID = "modulo_piloto_01"
+DEVICE_API_KEY = os.getenv("DEVICE_API_KEY")
 
-# Estado inicial simulado del mini invernadero
+if not DEVICE_API_KEY:
+    raise SystemExit("Falta DEVICE_API_KEY en .env")
+
+HEADERS = {"X-API-Key": DEVICE_API_KEY}
+
 humedad_suelo = 45.0
 temperatura = 21.0
 humedad_aire = 72.0
@@ -15,12 +24,13 @@ print("🌱 Iniciando simulador ESP32 (Presiona Ctrl+C para detener)...")
 
 while True:
     try:
-        # 1. Consultar configuración actual (setpoints y modo AUTO/MANUAL)
         res_cfg = requests.get(
-            f"{API_URL}/api/configuracion",
+            f"{API_URL}/api/dispositivo/configuracion",
             params={"dispositivo_id": DISPOSITIVO_ID},
-            timeout=5
+            headers=HEADERS,
+            timeout=5,
         )
+        res_cfg.raise_for_status()
         config = res_cfg.json()
 
         modo = config.get("modo_operacion", "AUTO")
@@ -28,7 +38,6 @@ while True:
         h_max = config.get("humedad_max", 60.0)
         valvula_manual = config.get("valvula_manual", False)
 
-        # 2. Lógica de control (Edge Computing + Histéresis)
         if modo == "MANUAL":
             valvula_activa = valvula_manual
         else:
@@ -37,7 +46,6 @@ while True:
             elif humedad_suelo >= h_max:
                 valvula_activa = False
 
-        # 3. Simular comportamiento físico del invernadero
         if valvula_activa:
             humedad_suelo = min(100.0, humedad_suelo + random.uniform(2.5, 4.5))
         else:
@@ -47,17 +55,21 @@ while True:
         humedad_aire = round(max(55.0, min(92.0, humedad_aire + random.uniform(-1.0, 1.0))), 2)
         humedad_suelo = round(humedad_suelo, 2)
 
-        # 4. Enviar telemetría al Backend (Contrato JSON)
         payload = {
             "dispositivo_id": DISPOSITIVO_ID,
             "humedad_suelo": humedad_suelo,
             "temperatura": temperatura,
             "humedad_aire": humedad_aire,
             "valvula_activa": valvula_activa,
-            "modo": modo
+            "modo": modo,
         }
 
-        res_post = requests.post(f"{API_URL}/api/lecturas", json=payload, timeout=5)
+        res_post = requests.post(
+            f"{API_URL}/api/lecturas",
+            json=payload,
+            headers=HEADERS,
+            timeout=5,
+        )
         estado_txt = "ABIERTA 💧" if valvula_activa else "CERRADA"
         print(
             f"[{res_post.status_code}] Suelo: {humedad_suelo}% | "
