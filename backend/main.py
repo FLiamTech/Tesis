@@ -1,4 +1,6 @@
 from datetime import datetime, timezone
+from typing import Literal, Optional
+
 from fastapi import FastAPI, HTTPException, Depends, Header
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
@@ -17,7 +19,7 @@ from auth import (
 app = FastAPI(
     title="Api Invernadero IoT - Cultivo de Rosas",
     description="Backend para telemetría de sensores y control de riego automatizado",
-    version="2.0.0",
+    version="3.0.0",
 )
 
 # allow_credentials=False: el token va en el header Authorization, no en cookies.
@@ -32,24 +34,47 @@ app.add_middleware(
 
 PROYECCION_SEGURA = {"api_key_hash": 0}  # Nunca exponer el hash al cliente
 
+# Valores que se usan cuando el documento de configuración aún no los tiene.
+# Zona A = Freedom (2 plantas, bomba A, sensor A). Zona B = Mondial (2 plantas, bomba B, sensor B).
+CONFIG_DEFECTO = {
+    "modo_operacion": "AUTO",
+    "humedad_min_a": 40.0,
+    "humedad_max_a": 60.0,
+    "humedad_min_b": 45.0,
+    "humedad_max_b": 65.0,
+    "temp_ventilador": 25.0,   # El ventilador se enciende sobre este valor
+    "bomba_a_manual": False,   # Solo se respetan en modo MANUAL
+    "bomba_b_manual": False,
+    "ventilador_manual": None,  # None = automático; True/False = forzado
+}
+
 
 # ---------- Modelos ----------
 
 class LecturaIn(BaseModel):
     dispositivo_id: str = "modulo_piloto_01"
-    humedad_suelo: float = Field(..., ge=0, le=100)
-    temperatura: float = Field(..., ge=-10, le=60)
-    humedad_aire: float = Field(..., ge=0, le=100)
-    valvula_activa: bool
-    modo: str = "AUTO"
+    humedad_suelo_a: float = Field(..., ge=0, le=100)   # Sensor capacitivo, zona A
+    humedad_suelo_b: float = Field(..., ge=0, le=100)   # Sensor capacitivo, zona B
+    temperatura: float = Field(..., ge=-10, le=60)      # DHT22
+    humedad_aire: float = Field(..., ge=0, le=100)      # DHT22
+    luz: Optional[float] = Field(None, ge=0, le=100)           # Fotocelda, en %
+    nivel_tanque: Optional[float] = Field(None, ge=0, le=100)  # HC-SR04 convertido a %
+    bomba_a: bool = False
+    bomba_b: bool = False
+    ventilador: bool = False
+    modo: str = "AUTO"  # "AUTO" o "MANUAL"
 
 
 class ConfiguracionIn(BaseModel):
-    variedad: str = "Freedom"
-    humedad_min: float = Field(40.0, ge=0, le=100)
-    humedad_max: float = Field(60.0, ge=0, le=100)
-    modo_operacion: str = "AUTO"
-    valvula_manual: bool = False
+    modo_operacion: Literal["AUTO", "MANUAL"] = "AUTO"
+    humedad_min_a: float = Field(40.0, ge=0, le=100)
+    humedad_max_a: float = Field(60.0, ge=0, le=100)
+    humedad_min_b: float = Field(45.0, ge=0, le=100)
+    humedad_max_b: float = Field(65.0, ge=0, le=100)
+    temp_ventilador: float = Field(25.0, ge=15, le=40)
+    bomba_a_manual: bool = False
+    bomba_b_manual: bool = False
+    ventilador_manual: Optional[bool] = None
 
 
 class RegistroIn(BaseModel):
@@ -67,22 +92,26 @@ class LoginIn(BaseModel):
 
 # ---------- Utilidades ----------
 
+def _dispositivo_de_la_peticion(usuario: dict) -> str:
+    """
+    Por ahora cada usuario tiene un único dispositivo. Se toma el primero de su lista.
+    Cuando haya varios dispositivos, este helper debe recibir el ID de la petición.
+    """
+    return usuario["dispositivos"][0]
+
+
 def _config_publica(dispositivo_id: str) -> dict:
-    """Devuelve la configuración sin el hash de la API Key. Crea la default si no existe."""
+    """Configuración sin el hash de la API Key y con los valores por defecto que falten."""
     config = col_config.find_one({"dispositivo_id": dispositivo_id}, PROYECCION_SEGURA)
     if not config:
         col_config.insert_one({
             "dispositivo_id": dispositivo_id,
-            "variedad": "Freedom",
-            "humedad_min": 40.0,
-            "humedad_max": 60.0,
-            "modo_operacion": "AUTO",
-            "valvula_manual": False,
+            **CONFIG_DEFECTO,
             "actualizado_en": datetime.now(timezone.utc),
         })
         config = col_config.find_one({"dispositivo_id": dispositivo_id}, PROYECCION_SEGURA)
     config["_id"] = str(config["_id"])
-    return config
+    return {**CONFIG_DEFECTO, **config}
 
 
 # ---------- Endpoints ----------
@@ -209,11 +238,19 @@ def actualizar_configuracion(
     nueva_config: ConfiguracionIn,
     usuario: dict = Depends(verificar_usuario),
 ):
-    if nueva_config.humedad_min >= nueva_config.humedad_max:
-        raise HTTPException(status_code=422, detail="humedad_min debe ser menor que humedad_max")
+    if nueva_config.humedad_min_a >= nueva_config.humedad_max_a:
+        raise HTTPException(status_code=422, detail="Zona A: humedad_min debe ser menor que humedad_max")
+    if nueva_config.humedad_min_b >= nueva_config.humedad_max_b:
+        raise HTTPException(status_code=422, detail="Zona B: humedad_min debe ser menor que humedad_max")
 
     dispositivo_id = _dispositivo_de_la_peticion(usuario)
     datos = nueva_config.model_dump()
+
+    # En modo automático las órdenes manuales de las bombas no tienen sentido: se limpian
+    if datos["modo_operacion"] == "AUTO":
+        datos["bomba_a_manual"] = False
+        datos["bomba_b_manual"] = False
+
     datos["dispositivo_id"] = dispositivo_id
     datos["actualizado_en"] = datetime.now(timezone.utc)
 
@@ -233,13 +270,3 @@ def configuracion_para_dispositivo(
     _: str = Depends(verificar_api_key),
 ):
     return _config_publica(dispositivo_id)
-
-
-# ---------- Helper ----------
-
-def _dispositivo_de_la_peticion(usuario: dict) -> str:
-    """
-    Por ahora cada usuario tiene un único dispositivo. Se toma el primero de su lista.
-    Cuando haya varios dispositivos, este helper debe recibir el ID de la petición.
-    """
-    return usuario["dispositivos"][0]
