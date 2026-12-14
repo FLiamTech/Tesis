@@ -35,3 +35,16 @@ export const VENTILADOR_MANUAL_HABILITADO = false
 
 export const INTERVALO_REFRESCO_MS = 4000
 export const LECTURAS_HISTORIAL = 60
+
+// Etiquetas rápidas para describir el estado de las plantas en el Historial
+// (los ids deben coincidir con ETIQUETAS_VALIDAS del backend)
+export const ETIQUETAS_PLANTA = [
+  { id: 'buen_crecimiento', texto: 'Buen crecimiento', tono: 'bueno' },
+  { id: 'botones_nuevos', texto: 'Botones nuevos', tono: 'bueno' },
+  { id: 'floracion', texto: 'Floración', tono: 'bueno' },
+  { id: 'hojas_amarillas', texto: 'Hojas amarillas', tono: 'malo' },
+  { id: 'manchas', texto: 'Manchas', tono: 'malo' },
+  { id: 'hongos', texto: 'Hongos', tono: 'malo' },
+  { id: 'plaga', texto: 'Plaga', tono: 'malo' },
+  { id: 'marchitez', texto: 'Marchitez', tono: 'malo' },
+]

@@ -1,16 +1,47 @@
-import { History } from 'lucide-react'
-import { Tarjeta } from '../components/ui.jsx'
+import CalendarioMes from '../components/historial/CalendarioMes.jsx'
+import DetalleDia from '../components/historial/DetalleDia.jsx'
+import RegistroDia from '../components/historial/RegistroDia.jsx'
+import useHistorial from '../hooks/useHistorial.js'
 
-// Pendiente: requiere un endpoint con rango de fechas en el backend
+// Calendario con el estado de cada día + detalle del día elegido + valoración del usuario
 export default function Historial() {
+  const h = useHistorial()
+
   return (
-    <Tarjeta titulo="Historial" icono={History} colorIcono="text-emerald-400">
-      <p className="text-sm text-slate-400">
-        Aquí irá el registro de lecturas y riegos por día, con filtros por fecha y exportación para la tesis.
-      </p>
-      <p className="mt-3 inline-block rounded-full border border-slate-700 px-3 py-1 text-xs text-slate-400">
-        Próximamente
-      </p>
-    </Tarjeta>
+    <div className="grid grid-cols-1 gap-6 lg:grid-cols-5">
+      <div className="lg:col-span-2">
+        <CalendarioMes
+          mes={h.mes}
+          onCambiarMes={h.setMes}
+          dias={h.dias}
+          error={h.errorMes}
+          seleccionado={h.dia}
+          onElegir={h.setDia}
+        />
+      </div>
+
+      <div className="space-y-6 lg:col-span-3">
+        {h.errorDia && (
+          <p className="rounded-2xl border border-rose-500/30 bg-rose-500/10 p-4 text-sm text-rose-300">
+            No se pudo cargar el detalle de este día.
+          </p>
+        )}
+        {!h.detalle && !h.errorDia && (
+          <p className="rounded-2xl border border-slate-800 bg-slate-900 p-6 text-sm text-slate-400">Cargando día…</p>
+        )}
+        {h.detalle && (
+          <>
+            <DetalleDia fecha={h.dia} detalle={h.detalle} />
+            <RegistroDia
+              key={h.dia}
+              registro={h.detalle.registro}
+              guardando={h.guardando}
+              mensaje={h.mensaje}
+              onGuardar={(registro) => h.guardarRegistro(h.dia, registro)}
+            />
+          </>
+        )}
+      </div>
+    </div>
   )
 }

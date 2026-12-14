@@ -1,8 +1,9 @@
-import { History, LayoutDashboard, User } from 'lucide-react'
+import { History, LayoutDashboard, Newspaper, User } from 'lucide-react'
 
 const PESTANAS = [
   { id: 'panel', etiqueta: 'Panel', icono: LayoutDashboard },
   { id: 'historial', etiqueta: 'Historial', icono: History },
+  { id: 'noticias', etiqueta: 'Noticias', icono: Newspaper },
   { id: 'perfil', etiqueta: 'Perfil', icono: User },
 ]
 
@@ -13,7 +14,7 @@ export default function BarraNavegacion({ activa, onCambiar }) {
       aria-label="Navegación principal"
       className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-800 bg-slate-900/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:inset-x-auto md:bottom-5 md:left-1/2 md:-translate-x-1/2 md:rounded-2xl md:border md:pb-0 md:shadow-xl md:shadow-black/40"
     >
-      <ul className="mx-auto flex max-w-md items-center justify-around gap-1 px-3 py-2 md:gap-3">
+      <ul className="mx-auto flex max-w-lg items-center justify-around gap-1 px-3 py-2 md:gap-3">
         {PESTANAS.map(({ id, etiqueta, icono: Icono }) => {
           const activo = activa === id
           return (

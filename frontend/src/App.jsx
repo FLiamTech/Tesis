@@ -5,6 +5,7 @@ import Encabezado from './components/Encabezado.jsx'
 import useInvernadero from './hooks/useInvernadero.js'
 import Login from './Login.jsx'
 import Historial from './pages/Historial.jsx'
+import Noticias from './pages/Noticias.jsx'
 import Panel from './pages/Panel.jsx'
 import Perfil from './pages/Perfil.jsx'
 
@@ -30,11 +31,17 @@ export default function App() {
   }
 
   if (!sesion?.token) return <Login onSesionIniciada={iniciarSesion} />
-  return <Aplicacion sesion={sesion} onCerrarSesion={salir} />
+  const nombreCambiado = (nombre) => {
+    const actualizada = { ...sesion, nombre }
+    guardarSesion(actualizada)
+    setSesion(actualizada)
+  }
+
+  return <Aplicacion sesion={sesion} onCerrarSesion={salir} onNombreCambiado={nombreCambiado} />
 }
 
 // Encabezado fijo arriba, contenido según la pestaña y menú inferior
-function Aplicacion({ sesion, onCerrarSesion }) {
+function Aplicacion({ sesion, onCerrarSesion, onNombreCambiado }) {
   const [pestana, setPestana] = useState('panel')
   // El hook vive aquí para que los datos sigan actualizándose al cambiar de pestaña
   const datos = useInvernadero()
@@ -53,7 +60,16 @@ function Aplicacion({ sesion, onCerrarSesion }) {
 
         {pestana === 'panel' && <Panel datos={datos} />}
         {pestana === 'historial' && <Historial />}
-        {pestana === 'perfil' && <Perfil sesion={sesion} dispositivoId={dispositivoId} />}
+        {pestana === 'noticias' && <Noticias />}
+        {pestana === 'perfil' && (
+          <Perfil
+            sesion={sesion}
+            datos={datos}
+            onNombreCambiado={onNombreCambiado}
+            onCerrarSesion={onCerrarSesion}
+            onVerHistorial={() => setPestana('historial')}
+          />
+        )}
       </div>
 
       <BarraNavegacion activa={pestana} onCambiar={setPestana} />
