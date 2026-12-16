@@ -1,4 +1,4 @@
-import { AlertTriangle, CheckCircle2, Droplets, Fan, Thermometer, Waves, Wind } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, Cloud, Droplets, Fan, Sprout, Thermometer, Waves, Wind } from 'lucide-react'
 import {
   CartesianGrid,
   Line,
@@ -9,7 +9,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
-import { RANGO_TEMPERATURA, UMBRAL_HONGOS } from '../../constantes.js'
+import { CO2, RANGO_TEMP_SUELO, RANGO_TEMPERATURA, UMBRAL_HONGOS } from '../../constantes.js'
 import { formatearDuracion, formatearHora, formatoEje } from '../../utils.js'
 import { Tarjeta } from '../ui.jsx'
 
@@ -65,8 +65,8 @@ function GraficaDia({ titulo, serie, lineas, dominio, unidad, franja, riesgo }) 
               fontSize={11}
             />
             <YAxis domain={dominio} unit={unidad} stroke="#94a3b8" fontSize={11} allowDecimals={false} />
-            {franja && <ReferenceArea y1={franja[0]} y2={franja[1]} fill="#10b981" fillOpacity={0.14} />}
-            {riesgo && <ReferenceArea y1={riesgo[0]} y2={riesgo[1]} fill="#f43f5e" fillOpacity={0.15} />}
+            {franja && <ReferenceArea y1={franja[0]} y2={franja[1]} fill="#10b981" fillOpacity={0.14} ifOverflow="hidden" />}
+            {riesgo && <ReferenceArea y1={riesgo[0]} y2={riesgo[1]} fill="#f43f5e" fillOpacity={0.15} ifOverflow="hidden" />}
             <Tooltip content={<TooltipSerie lineas={lineas} />} />
             {lineas.map((l) => (
               <Line
@@ -106,6 +106,8 @@ export default function DetalleDia({ fecha, detalle }) {
   const titulo = texto.charAt(0).toUpperCase() + texto.slice(1)
   const { resumen, serie } = detalle
   const hayDatos = resumen.lecturas > 0
+  const hayCo2 = serie.some((p) => p.co2 != null)
+  const haySuelo = serie.some((p) => p.tsuelo_a != null || p.tsuelo_b != null)
 
   return (
     <Tarjeta>
@@ -175,6 +177,24 @@ export default function DetalleDia({ fecha, detalle }) {
               valor={minutos(resumen.ventilador_min)}
               detalle="Tiempo encendido"
             />
+            {resumen.co2_prom != null && (
+              <Dato
+                icono={Cloud}
+                color="text-violet-400"
+                titulo="CO₂ equivalente (aprox.)"
+                valor={numero(resumen.co2_prom, ' ppm')}
+                detalle={`Máx. ${numero(resumen.co2_max, ' ppm')} · ${minutos(resumen.co2_alto_min)} sobre ${CO2.alto}`}
+              />
+            )}
+            {(resumen.temp_suelo_a_prom != null || resumen.temp_suelo_b_prom != null) && (
+              <Dato
+                icono={Sprout}
+                color="text-lime-400"
+                titulo="Temperatura de raíz"
+                valor={`A ${numero(resumen.temp_suelo_a_prom, ' °C')} · B ${numero(resumen.temp_suelo_b_prom, ' °C')}`}
+                detalle="Promedio del día por zona"
+              />
+            )}
           </div>
 
           {serie.length > 1 && (
@@ -209,6 +229,33 @@ export default function DetalleDia({ fecha, detalle }) {
                   { clave: 'humedad_b', nombre: 'Zona B · Mondial', unidad: ' %', color: '#e7e5e4' },
                 ]}
               />
+              {haySuelo && (
+                <GraficaDia
+                  titulo="Temperatura de raíz por zona"
+                  serie={serie}
+                  unidad=" °C"
+                  dominio={[
+                    (min) => Math.floor(Math.min(min, RANGO_TEMP_SUELO.min) - 1),
+                    (max) => Math.ceil(Math.max(max, RANGO_TEMP_SUELO.max) + 1),
+                  ]}
+                  franja={[RANGO_TEMP_SUELO.min, RANGO_TEMP_SUELO.max]}
+                  lineas={[
+                    { clave: 'tsuelo_a', nombre: 'Zona A · Freedom (rango de referencia sombreado)', unidad: ' °C', color: '#fb7185' },
+                    { clave: 'tsuelo_b', nombre: 'Zona B · Mondial', unidad: ' °C', color: '#e7e5e4' },
+                  ]}
+                />
+              )}
+              {hayCo2 && (
+                <GraficaDia
+                  titulo="CO₂ equivalente (aproximado)"
+                  serie={serie}
+                  unidad=""
+                  dominio={[300, (max) => Math.ceil(Math.max(max, CO2.alto + 100) / 100) * 100]}
+                  franja={[300, CO2.optimo]}
+                  riesgo={[CO2.alto, 5000]}
+                  lineas={[{ clave: 'co2', nombre: 'CO₂ en ppm (alto sombreado en rojo)', unidad: ' ppm', color: '#a78bfa' }]}
+                />
+              )}
             </div>
           )}
         </>

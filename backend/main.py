@@ -27,7 +27,7 @@ from auth import (
 app = FastAPI(
     title="Api Invernadero IoT - Cultivo de Rosas",
     description="Backend para telemetría de sensores y control de riego automatizado",
-    version="3.4.0",
+    version="3.6.0",
 )
 
 # allow_credentials=False: el token va en el header Authorization, no en cookies.
@@ -47,13 +47,18 @@ PROYECCION_SEGURA = {"api_key_hash": 0}  # Nunca exponer el hash al cliente
 CONFIG_DEFECTO = {
     "modo_operacion": "AUTO",
     "humedad_min_a": 40.0,
-    "humedad_max_a": 60.0,
-    "humedad_min_b": 45.0,
-    "humedad_max_b": 65.0,
-    "temp_ventilador": 25.0,   # El ventilador se enciende sobre este valor
+    "humedad_max_a": 75.0,
+    "humedad_min_b": 65.0,
+    "humedad_max_b": 80.0,
+    "temp_ventilador": 26.0,   # El ventilador se enciende sobre este valor
     "bomba_a_manual": False,   # Solo se respetan en modo MANUAL
     "bomba_b_manual": False,
     "ventilador_manual": None,  # None = automático; True/False = forzado
+    # Medición TDS bajo demanda: la página sube el contador y la placa mide cuando lo ve cambiar
+    "tds_solicitud_id": 0,
+    "tds_atendida_id": 0,
+    "tds_tipo": "agua",        # "agua" o "fertilizante" (etiqueta de la última solicitud)
+    "tanque_fertilizante": False,  # La placa lo lee para clasificar el TDS; sigue la última elección de "Medir ahora"
 }
 
 
@@ -71,18 +76,37 @@ class LecturaIn(BaseModel):
     bomba_b: bool = False
     ventilador: bool = False
     modo: str = "AUTO"  # "AUTO" o "MANUAL"
+    # Sensores añadidos en v3.6.0. Todos son opcionales: si un sensor falla la placa omite el campo.
+    co2_ppm: Optional[float] = Field(None, ge=300, le=10000)        # MQ-135 (CO2 equivalente, aproximado)
+    temp_suelo_a: Optional[float] = Field(None, ge=-10, le=60)      # DS18B20 zona A
+    temp_suelo_b: Optional[float] = Field(None, ge=-10, le=60)      # DS18B20 zona B
+    tds_ppm: Optional[float] = Field(None, ge=0, le=5000)           # Solo cuando hubo una medición nueva
+    ec_us_cm: Optional[float] = Field(None, ge=0, le=10000)
+    tds_solicitud_id: Optional[int] = Field(None, ge=0)             # Solo si la medición fue pedida desde la página
+    drenaje_a: Optional[float] = Field(None, ge=-20, le=100)        # %/min medido tras el riego (zona A)
+    drenaje_b: Optional[float] = Field(None, ge=-20, le=100)
+    # Tipo de suelo que calcula la placa por zona (ARIDO, ARENOSO, FRANCO-ARENOSO, FRANCO-ORGANICO, ARCILLOSO).
+    # Se guarda como texto libre: si la placa agrega un tipo nuevo, la lectura no se rechaza.
+    tipo_suelo_a: Optional[str] = Field(None, max_length=30)
+    tipo_suelo_b: Optional[str] = Field(None, max_length=30)
+    apto_suelo_a: Optional[bool] = None
+    apto_suelo_b: Optional[bool] = None
 
 
 class ConfiguracionIn(BaseModel):
     modo_operacion: Literal["AUTO", "MANUAL"] = "AUTO"
     humedad_min_a: float = Field(40.0, ge=0, le=100)
-    humedad_max_a: float = Field(60.0, ge=0, le=100)
-    humedad_min_b: float = Field(45.0, ge=0, le=100)
-    humedad_max_b: float = Field(65.0, ge=0, le=100)
-    temp_ventilador: float = Field(25.0, ge=15, le=40)
+    humedad_max_a: float = Field(75.0, ge=0, le=100)
+    humedad_min_b: float = Field(65.0, ge=0, le=100)
+    humedad_max_b: float = Field(80.0, ge=0, le=100)
+    temp_ventilador: float = Field(26.0, ge=15, le=40)
     bomba_a_manual: bool = False
     bomba_b_manual: bool = False
     ventilador_manual: Optional[bool] = None
+
+
+class TdsSolicitudIn(BaseModel):
+    tipo: Literal["agua", "fertilizante"] = "agua"
 
 
 class RegistroIn(BaseModel):
@@ -265,8 +289,22 @@ def guardar_lectura(
     if not api_key_valida(lectura.dispositivo_id, x_api_key):
         raise HTTPException(status_code=401, detail="API Key inválida")
 
-    documento = lectura.model_dump()
+    documento = lectura.model_dump(exclude_none=True)
     documento["timestamp"] = datetime.now(timezone.utc)  # Time-Series exige datetime real
+
+    # Una medición de TDS pedida desde la página queda etiquetada ("agua" o "fertilizante");
+    # las que la placa hace sola cada hora son "automatica".
+    if lectura.tds_ppm is not None:
+        config = _config_publica(lectura.dispositivo_id)
+        # Las automáticas siguen lo último que se eligió en "Medir ahora": si el tanque tiene fertilizante se rotulan así
+        documento["tds_tipo"] = "fertilizante" if config["tanque_fertilizante"] else "automatica"
+        if lectura.tds_solicitud_id:
+            if config["tds_atendida_id"] < lectura.tds_solicitud_id <= config["tds_solicitud_id"]:
+                documento["tds_tipo"] = config["tds_tipo"]
+                col_config.update_one(
+                    {"dispositivo_id": lectura.dispositivo_id},
+                    {"$set": {"tds_atendida_id": lectura.tds_solicitud_id}},
+                )
 
     resultado = col_lecturas.insert_one(documento)
     return {
@@ -311,6 +349,108 @@ def obtener_historial(
 
     historial.reverse()  # De más antiguo a más reciente, para Recharts
     return historial
+
+
+# --- Calidad del agua, CO2 y sustrato (sensores de v3.6.0) ---
+
+# Cortes PROVISIONALES de la tasa de drenaje (%/min de humedad perdida en los 15 min posteriores al riego).
+# No vienen de una norma: hay que contrastarlos con ensayos del propio sustrato antes de citarlos en la tesis.
+DRENAJE_RAPIDO = 0.75
+DRENAJE_LENTO = 0.12
+HUMEDAD_SECA_POST_RIEGO = 35.0  # si tras regar queda por debajo, el sustrato retiene poco
+
+TDS_PENDIENTE_MAX_S = 60  # evita que se repita el botón mientras la placa todavía está midiendo
+
+
+def clasificar_sustrato(tasa: float, humedad: Optional[float]) -> str:
+    """'rapido' (drena de más), 'equilibrado' o 'lento' (retiene de más). Solo mide drenaje, no textura."""
+    if tasa > DRENAJE_RAPIDO or (humedad is not None and humedad < HUMEDAD_SECA_POST_RIEGO):
+        return "rapido"
+    if tasa < DRENAJE_LENTO:
+        return "lento"
+    return "equilibrado"
+
+
+def _ultima_con(dispositivo_id: str, campo: str) -> Optional[dict]:
+    return col_lecturas.find_one(
+        {"dispositivo_id": dispositivo_id, campo: {"$ne": None}},
+        sort=[("timestamp", DESCENDING)],
+    )
+
+
+@app.get("/api/calidad")
+def obtener_calidad(usuario: dict = Depends(verificar_usuario)):
+    """Últimos valores de las magnitudes que la placa envía solo de vez en cuando (TDS y drenaje)."""
+    dispositivo_id = _dispositivo_de_la_peticion(usuario)
+    config = _config_publica(dispositivo_id)
+
+    tds = None
+    doc = _ultima_con(dispositivo_id, "tds_ppm")
+    if doc:
+        tds = {
+            "ppm": doc["tds_ppm"],
+            "ec_us_cm": doc.get("ec_us_cm"),
+            "tipo": doc.get("tds_tipo", "automatica"),
+            "timestamp": doc["timestamp"],
+        }
+
+    sustrato = {}
+    for zona in ("a", "b"):
+        doc = _ultima_con(dispositivo_id, f"drenaje_{zona}")
+        if doc:
+            tasa = doc[f"drenaje_{zona}"]
+            humedad = doc.get(f"humedad_suelo_{zona}")
+            sustrato[zona] = {
+                "tasa": tasa,
+                "humedad": humedad,
+                "clase": clasificar_sustrato(tasa, humedad),
+                "timestamp": doc["timestamp"],
+            }
+        else:
+            sustrato[zona] = None
+
+    solicitud = int(config["tds_solicitud_id"])
+    atendida = int(config["tds_atendida_id"])
+    return {
+        "tds": tds,
+        "tds_solicitud": {
+            "id": solicitud,
+            "atendida_id": atendida,
+            "pendiente": solicitud > atendida,
+            "tipo": config["tds_tipo"],
+            "solicitada_en": config.get("tds_solicitada_en"),
+        },
+        "sustrato": sustrato,
+    }
+
+
+@app.post("/api/tds/solicitar")
+def solicitar_medicion_tds(datos: TdsSolicitudIn, usuario: dict = Depends(verificar_usuario)):
+    """'Medir ahora': sube un contador que la placa ve en su siguiente consulta de configuración."""
+    dispositivo_id = _dispositivo_de_la_peticion(usuario)
+    config = _config_publica(dispositivo_id)
+
+    if config["tds_solicitud_id"] > config["tds_atendida_id"]:
+        pedida = config.get("tds_solicitada_en")
+        if pedida is not None:
+            pedida = pedida.replace(tzinfo=timezone.utc) if pedida.tzinfo is None else pedida
+            if (datetime.now(timezone.utc) - pedida).total_seconds() < TDS_PENDIENTE_MAX_S:
+                raise HTTPException(status_code=409, detail="Ya hay una medición en curso")
+
+    ahora = datetime.now(timezone.utc)
+    col_config.update_one(
+        {"dispositivo_id": dispositivo_id},
+        {
+            "$inc": {"tds_solicitud_id": 1},
+            "$set": {
+                "tds_tipo": datos.tipo,
+                "tds_solicitada_en": ahora,
+                "tanque_fertilizante": datos.tipo == "fertilizante",
+            },
+        },
+    )
+    nueva = _config_publica(dispositivo_id)
+    return {"status": "solicitada", "solicitud_id": nueva["tds_solicitud_id"], "tipo": datos.tipo}
 
 
 # --- Configuración ---
@@ -369,6 +509,8 @@ UMBRAL_HONGOS = 80.0
 RANGO_TEMP = (18.0, 25.0)
 TANQUE_BAJO = 20.0
 TANQUE_CRITICO = 10.0
+CO2_ELEVADO = 900.0   # ppm equivalentes (aprox.): por encima conviene ventilar
+CO2_ALTO = 1250.0
 MAX_HUECO_S = 300  # un hueco mayor entre lecturas no se cuenta como "tiempo encendido"
 
 ETIQUETAS_VALIDAS = {
@@ -418,8 +560,11 @@ def _resumir(docs: list) -> dict:
     temps = [d["temperatura"] for d in docs if d.get("temperatura") is not None]
     hrs = [d["humedad_aire"] for d in docs if d.get("humedad_aire") is not None]
     tanques = [d["nivel_tanque"] for d in docs if d.get("nivel_tanque") is not None]
+    co2s = [d["co2_ppm"] for d in docs if d.get("co2_ppm") is not None]
+    ts_a = [d["temp_suelo_a"] for d in docs if d.get("temp_suelo_a") is not None]
+    ts_b = [d["temp_suelo_b"] for d in docs if d.get("temp_suelo_b") is not None]
 
-    minutos = {"riego_a": 0.0, "riego_b": 0.0, "ventilador": 0.0, "hr_alta": 0.0, "temp_fuera": 0.0}
+    minutos = {"riego_a": 0.0, "riego_b": 0.0, "ventilador": 0.0, "hr_alta": 0.0, "temp_fuera": 0.0, "co2_alto": 0.0}
     for i, d in enumerate(docs[:-1]):
         seg = min((docs[i + 1]["timestamp"] - d["timestamp"]).total_seconds(), MAX_HUECO_S)
         if seg <= 0:
@@ -436,6 +581,8 @@ def _resumir(docs: list) -> dict:
         t = d.get("temperatura")
         if t is not None and not (RANGO_TEMP[0] <= t <= RANGO_TEMP[1]):
             minutos["temp_fuera"] += m
+        if (d.get("co2_ppm") or 0) > CO2_ALTO:
+            minutos["co2_alto"] += m
 
     resumen = {
         "lecturas": n,
@@ -450,6 +597,11 @@ def _resumir(docs: list) -> dict:
         "ventilador_min": round(minutos["ventilador"], 1),
         "hr_alta_min": round(minutos["hr_alta"], 1),
         "temp_fuera_min": round(minutos["temp_fuera"], 1),
+        "co2_prom": round(sum(co2s) / len(co2s)) if co2s else None,
+        "co2_max": round(max(co2s)) if co2s else None,
+        "co2_alto_min": round(minutos["co2_alto"], 1),
+        "temp_suelo_a_prom": round(sum(ts_a) / len(ts_a), 1) if ts_a else None,
+        "temp_suelo_b_prom": round(sum(ts_b) / len(ts_b), 1) if ts_b else None,
     }
 
     atenciones, grave = [], False
@@ -463,6 +615,8 @@ def _resumir(docs: list) -> dict:
         grave = grave or minutos["hr_alta"] >= 120
     if minutos["temp_fuera"] >= 60:
         atenciones.append("Temperatura fuera del rango ideal")
+    if minutos["co2_alto"] >= 30:
+        atenciones.append("CO₂ alto (conviene ventilar)")
 
     resumen["atenciones"] = atenciones
     resumen["estado"] = "rojo" if grave else ("amarillo" if atenciones else "verde")
@@ -506,6 +660,7 @@ def historial_mes(
         {
             "_id": 0, "timestamp": 1, "temperatura": 1, "humedad_aire": 1, "nivel_tanque": 1,
             "bomba_a": 1, "bomba_b": 1, "valvula_activa": 1, "ventilador": 1,
+            "co2_ppm": 1,
         },
     ).sort("timestamp", 1)
     for d in cursor:
@@ -555,6 +710,9 @@ def historial_dia(
             "humedad_aire": d.get("humedad_aire"),
             "humedad_a": _num(d, "humedad_suelo_a", "humedad_suelo"),
             "humedad_b": _num(d, "humedad_suelo_b"),
+            "co2": _num(d, "co2_ppm"),
+            "tsuelo_a": _num(d, "temp_suelo_a"),
+            "tsuelo_b": _num(d, "temp_suelo_b"),
         }
         for d in docs[::paso]
     ]
@@ -701,6 +859,11 @@ def exportar_lecturas(
         ("humedad_aire", ("humedad_aire",)),
         ("luz", ("luz",)),
         ("nivel_tanque", ("nivel_tanque",)),
+        ("co2_ppm", ("co2_ppm",)),
+        ("temp_suelo_a", ("temp_suelo_a",)),
+        ("temp_suelo_b", ("temp_suelo_b",)),
+        ("tds_ppm", ("tds_ppm",)),
+        ("ec_us_cm", ("ec_us_cm",)),
     ]
     booleanos = [("bomba_a", ("bomba_a", "valvula_activa")), ("bomba_b", ("bomba_b",)), ("ventilador", ("ventilador",))]
 

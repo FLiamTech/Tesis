@@ -1,4 +1,4 @@
-import { RANGO_TEMPERATURA, TANQUE, UMBRAL_HONGOS, ZONAS } from './constantes.js'
+import { CO2, RANGO_TEMP_SUELO, RANGO_TEMPERATURA, TANQUE, TDS, UMBRAL_HONGOS, ZONAS } from './constantes.js'
 
 export const limitar = (valor, minimo, maximo) => Math.min(maximo, Math.max(minimo, valor))
 
@@ -72,6 +72,9 @@ export function normalizarLectura(item) {
     ventilador: Boolean(item.ventilador),
     luz: aNumero(item.luz),
     nivel_tanque: aNumero(item.nivel_tanque),
+    co2_ppm: aNumero(item.co2_ppm),
+    temp_suelo_a: aNumero(item.temp_suelo_a),
+    temp_suelo_b: aNumero(item.temp_suelo_b),
   }
 }
 
@@ -138,6 +141,26 @@ export function estadoTanque(valor) {
   return { texto: 'Normal', tono: 'ok' }
 }
 
+export function estadoCO2(valor) {
+  if (valor > CO2.alto) return { texto: 'Alto', tono: 'peligro' }
+  if (valor > CO2.optimo) return { texto: 'Elevado', tono: 'alerta' }
+  return { texto: 'Normal', tono: 'ok' }
+}
+
+export function estadoTempSuelo(valor) {
+  if (valor < RANGO_TEMP_SUELO.min) return { texto: 'Fría', tono: 'info' }
+  if (valor > RANGO_TEMP_SUELO.max) return { texto: 'Cálida', tono: 'alerta' }
+  return { texto: 'Óptima', tono: 'ok' }
+}
+
+// Con fertilizante el TDS sube a propósito, así que solo se informa; el agua sola sí se clasifica
+export function estadoTds(ppm, tipo) {
+  if (tipo === 'fertilizante') return { texto: 'Con fertilizante', tono: 'info' }
+  if (ppm > TDS.alto) return { texto: 'Salina', tono: 'peligro' }
+  if (ppm > TDS.bueno) return { texto: 'Atención', tono: 'alerta' }
+  return { texto: 'Buena', tono: 'ok' }
+}
+
 export function calcularAlertas(ultima, config) {
   if (!ultima) return []
   const alertas = []
@@ -160,6 +183,17 @@ export function calcularAlertas(ultima, config) {
     alertas.push(
       `Temperatura de ${ultima.temperatura.toFixed(1)} °C, fuera del rango ideal (${RANGO_TEMPERATURA.min}–${RANGO_TEMPERATURA.max} °C).`,
     )
+  }
+  if (ultima.co2_ppm != null && ultima.co2_ppm > CO2.alto) {
+    alertas.push(`CO₂ equivalente en ${ultima.co2_ppm.toFixed(0)} ppm (aproximado): conviene ventilar el invernadero.`)
+  }
+  for (const zona of ZONAS) {
+    const t = ultima[`temp_suelo_${zona.id}`]
+    if (t != null && (t < RANGO_TEMP_SUELO.min || t > RANGO_TEMP_SUELO.max)) {
+      alertas.push(
+        `${zona.nombre}: el suelo está a ${t.toFixed(1)} °C, fuera del rango de referencia (${RANGO_TEMP_SUELO.min}–${RANGO_TEMP_SUELO.max} °C).`,
+      )
+    }
   }
   if (config.modo_operacion === 'MANUAL') {
     for (const zona of ZONAS) {

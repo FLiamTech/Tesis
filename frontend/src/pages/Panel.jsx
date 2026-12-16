@@ -4,17 +4,29 @@ import PanelManual from '../components/PanelManual.jsx'
 import PanelVentilador from '../components/PanelVentilador.jsx'
 import ResumenEstado from '../components/ResumenEstado.jsx'
 import SelectorModo from '../components/SelectorModo.jsx'
+import TarjetasCalidad from '../components/TarjetasCalidad.jsx'
 import TarjetasSensores from '../components/TarjetasSensores.jsx'
+import useCalidad from '../hooks/useCalidad.js'
 
 export default function Panel({ datos }) {
   const { ultima, historial, tramos, conectado, config, setConfig, guardando, mensaje, ahora } = datos
   const { guardarConfiguracion, cambiarModo, alternarBomba, detenerBombas, fijarVentilador } = datos
   const esAuto = config.modo_operacion === 'AUTO'
+  const { calidad, enviando, error: errorTds, solicitarTds } = useCalidad()
 
   return (
     <div className="space-y-6">
       <ResumenEstado ultima={ultima} config={config} conectado={conectado} ahora={ahora} />
       <TarjetasSensores ultima={ultima} config={config} />
+      <TarjetasCalidad
+        ultima={ultima}
+        calidad={calidad}
+        config={config}
+        ahora={ahora}
+        enviando={enviando}
+        error={errorTds}
+        onMedir={solicitarTds}
+      />
 
       <div className="space-y-3">
         <SelectorModo modo={config.modo_operacion} deshabilitado={guardando} onCambiar={cambiarModo} />

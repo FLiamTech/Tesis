@@ -10,7 +10,7 @@ import {
 } from '../utils.js'
 import { Etiqueta, Pista } from './ui.jsx'
 
-function TarjetaMedida({ titulo, icono: Icono, colorIcono, children }) {
+export function TarjetaMedida({ titulo, icono: Icono, colorIcono, children }) {
   return (
     <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4 sm:p-5">
       <div className="mb-2 flex items-start justify-between gap-2 text-sm text-slate-400">
@@ -22,12 +22,12 @@ function TarjetaMedida({ titulo, icono: Icono, colorIcono, children }) {
   )
 }
 
-function Valor({ texto, color }) {
+export function Valor({ texto, color }) {
   return <span className={`text-2xl font-bold sm:text-3xl ${color}`}>{texto}</span>
 }
 
 // Valor grande y, al lado o debajo según el ancho, su estado en palabras
-function Fila({ children }) {
+export function Fila({ children }) {
   return <div className="flex flex-wrap items-end justify-between gap-x-2 gap-y-1">{children}</div>
 }
 
