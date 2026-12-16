@@ -161,14 +161,14 @@ export default function DetalleDia({ fecha, detalle }) {
               color="text-sky-400"
               titulo="Riego Zona A · Freedom"
               valor={minutos(resumen.riego_a_min)}
-              detalle="Bomba A encendida"
+              detalle={resumen.riego_litros_a != null ? `${resumen.riego_litros_a.toFixed(2)} L regados` : 'Bomba A encendida'}
             />
             <Dato
               icono={Droplets}
               color="text-sky-400"
               titulo="Riego Zona B · Mondial"
               valor={minutos(resumen.riego_b_min)}
-              detalle="Bomba B encendida"
+              detalle={resumen.riego_litros_b != null ? `${resumen.riego_litros_b.toFixed(2)} L regados` : 'Bomba B encendida'}
             />
             <Dato
               icono={Fan}

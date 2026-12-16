@@ -13,6 +13,10 @@ const CONFIG_INICIAL = {
   bomba_a_manual: false,
   bomba_b_manual: false,
   ventilador_manual: null,
+  suelo_seco_a: 2350,
+  suelo_humedo_a: 1280,
+  suelo_seco_b: 2100,
+  suelo_humedo_b: 1220,
 }
 
 // Peticiones de lectura: devuelven datos (o null si falla) y no tocan el estado de React

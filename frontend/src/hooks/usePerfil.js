@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { fetchAutenticado } from '../api.js'
+import { fetchAutenticado, guardarSesion, leerSesion } from '../api.js'
 
 const OFFSET_MIN = -new Date().getTimezoneOffset()
 
@@ -85,7 +85,11 @@ export default function usePerfil(onNombreCambiado) {
         body: JSON.stringify({ actual, nueva }),
       })
       if (!res.ok) return { ok: false, texto: await leerError(res, 'No se pudo cambiar la contraseña.') }
-      return { ok: true, texto: 'Contraseña actualizada.' }
+      // El servidor cierra las demás sesiones y entrega un token nuevo para esta
+      const { token } = await res.json().catch(() => ({}))
+      const sesion = leerSesion()
+      if (token && sesion) guardarSesion({ ...sesion, token })
+      return { ok: true, texto: 'Contraseña actualizada. Se cerraron tus otras sesiones.' }
     } catch {
       return { ok: false, texto: 'No se pudo conectar con el servidor.' }
     }

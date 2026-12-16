@@ -27,8 +27,9 @@ function TarjetaZonaAuto({ zona, ultima, historial, tramos, config, setConfig, g
       </div>
 
       <p className="text-sm text-slate-400">
-        La bomba enciende cuando el suelo baja de <strong className="text-sky-300">{min}%</strong> y se detiene al llegar
-        a <strong className="text-emerald-300">{max}%</strong>.
+        La fórmula decide cuánta agua recibe la zona. El sensor la corrige: si el suelo baja de{' '}
+        <strong className="text-sky-300">{min}%</strong> riega de emergencia, y desde{' '}
+        <strong className="text-emerald-300">{max}%</strong> no riega aunque el cálculo lo pida.
       </p>
       <MedidorHisteresis
         valor={ultima?.[`humedad_${zona.id}`]}

@@ -6,7 +6,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
 
-from fastapi import BackgroundTasks, FastAPI, HTTPException, Depends, Header, Query, Response
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Depends, Header, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from pymongo import DESCENDING
@@ -15,6 +15,7 @@ from database import col_lecturas, col_config, col_usuarios
 import codigos
 import correo
 import noticias
+from limitador import exigir_margen, ip_cliente, limitador, registrar_fallo
 from auth import (
     hashear_password,
     verificar_password,
@@ -24,21 +25,51 @@ from auth import (
     verificar_api_key,
 )
 
+# ENTORNO=produccion oculta la documentación interactiva (/docs) y exige que los orígenes se declaren
+PRODUCCION = os.getenv("ENTORNO", "desarrollo").strip().lower() == "produccion"
+
 app = FastAPI(
     title="Api Invernadero IoT - Cultivo de Rosas",
     description="Backend para telemetría de sensores y control de riego automatizado",
-    version="3.6.0",
+    version="3.9.0",
+    docs_url=None if PRODUCCION else "/docs",
+    redoc_url=None if PRODUCCION else "/redoc",
+    openapi_url=None if PRODUCCION else "/openapi.json",
+)
+
+# CORS: solo las páginas de estas direcciones pueden llamar al API desde un navegador.
+# El ESP32 no es un navegador, así que no depende de esto.
+#   ORIGENES_PERMITIDOS=https://mi-app.vercel.app,http://192.168.1.50:5173   (separados por comas)
+# Sin la variable: en desarrollo se aceptan localhost y las redes privadas (192.168.x.x, 10.x.x.x, 172.16-31.x.x);
+# en producción no se acepta ninguno hasta declararlos. Un "*" explícito reabre todo (no recomendado).
+_ORIGENES = [o.strip() for o in os.getenv("ORIGENES_PERMITIDOS", "").split(",") if o.strip()]
+_REGEX_RED_LOCAL = (
+    r"^https?://(localhost|127\.0\.0\.1|192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}"
+    r"|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})(:\d{1,5})?$"
 )
 
 # allow_credentials=False: el token va en el header Authorization, no en cookies.
-# Con "*" y credenciales el navegador bloquea la petición.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # En producción, restringir a la URL de Vercel
+    allow_origins=_ORIGENES,
+    allow_origin_regex=None if (PRODUCCION or _ORIGENES) else _REGEX_RED_LOCAL,
     allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-API-Key"],
 )
+
+
+@app.middleware("http")
+async def cabeceras_de_seguridad(peticion: Request, siguiente):
+    respuesta = await siguiente(peticion)
+    respuesta.headers["X-Content-Type-Options"] = "nosniff"
+    respuesta.headers["X-Frame-Options"] = "DENY"
+    respuesta.headers["Referrer-Policy"] = "no-referrer"
+    if peticion.url.path.startswith("/api/auth") or peticion.url.path == "/api/perfil":
+        respuesta.headers["Cache-Control"] = "no-store"  # sesiones y datos personales: que nada quede en cachés
+    if PRODUCCION:
+        respuesta.headers["Strict-Transport-Security"] = "max-age=31536000"
+    return respuesta
 
 PROYECCION_SEGURA = {"api_key_hash": 0}  # Nunca exponer el hash al cliente
 
@@ -59,6 +90,12 @@ CONFIG_DEFECTO = {
     "tds_atendida_id": 0,
     "tds_tipo": "agua",        # "agua" o "fertilizante" (etiqueta de la última solicitud)
     "tanque_fertilizante": False,  # La placa lo lee para clasificar el TDS; sigue la última elección de "Medir ahora"
+    # Calibración de los sensores capacitivos de suelo: lectura cruda del ADC (0-4095) en aire seco y en
+    # suelo saturado. La placa convierte cada lectura a % con estos dos puntos. Valores de fábrica = los del .ino.
+    "suelo_seco_a": 2350,
+    "suelo_humedo_a": 1280,
+    "suelo_seco_b": 2100,
+    "suelo_humedo_b": 1220,
 }
 
 
@@ -87,10 +124,23 @@ class LecturaIn(BaseModel):
     drenaje_b: Optional[float] = Field(None, ge=-20, le=100)
     # Tipo de suelo que calcula la placa por zona (ARIDO, ARENOSO, FRANCO-ARENOSO, FRANCO-ORGANICO, ARCILLOSO).
     # Se guarda como texto libre: si la placa agrega un tipo nuevo, la lectura no se rechaza.
+    # Lectura cruda (ADC 0-4095, promedio de 8 muestras) de cada sensor de suelo: sirve para calibrar desde la página
+    crudo_a: Optional[int] = Field(None, ge=0, le=4095)
+    crudo_b: Optional[int] = Field(None, ge=0, le=4095)
     tipo_suelo_a: Optional[str] = Field(None, max_length=30)
     tipo_suelo_b: Optional[str] = Field(None, max_length=30)
     apto_suelo_a: Optional[bool] = None
     apto_suelo_b: Optional[bool] = None
+    # Riego por balance hídrico (firmware v3.11). Todos opcionales: una placa antigua simplemente no los envía.
+    vpd_kpa: Optional[float] = Field(None, ge=0, le=10)             # déficit de presión de vapor (kPa)
+    etc_a: Optional[float] = Field(None, ge=0, le=20)               # ETc de la zona (mm/día, FAO-56)
+    etc_b: Optional[float] = Field(None, ge=0, le=20)
+    necesidad_a: Optional[float] = Field(None, ge=0, le=20)         # agua que pide la zona (L/día)
+    necesidad_b: Optional[float] = Field(None, ge=0, le=20)
+    deficit_a: Optional[float] = Field(None, ge=-5, le=5)           # agua pendiente de reponer (L); negativo = crédito
+    deficit_b: Optional[float] = Field(None, ge=-5, le=5)
+    litros_a: Optional[float] = Field(None, ge=0, le=5)             # litros regados desde el último envío confirmado
+    litros_b: Optional[float] = Field(None, ge=0, le=5)
 
 
 class ConfiguracionIn(BaseModel):
@@ -103,6 +153,15 @@ class ConfiguracionIn(BaseModel):
     bomba_a_manual: bool = False
     bomba_b_manual: bool = False
     ventilador_manual: Optional[bool] = None
+
+
+class CalibracionIn(BaseModel):
+    zona: Literal["a", "b"]
+    punto: Literal["seco", "humedo"]
+
+
+class RestablecerCalibracionIn(BaseModel):
+    zona: Literal["a", "b", "todas"] = "todas"
 
 
 class TdsSolicitudIn(BaseModel):
@@ -173,6 +232,18 @@ codigos.preparar(col_codigos)
 
 MENSAJE_GENERICO = "Si la cuenta existe, te enviamos un código al correo."
 
+# Intentos fallidos permitidos en 15 min (ver limitador.py)
+VENTANA_S = 15 * 60
+LIMITE_LOGIN_CUENTA = 5     # por IP y cuenta
+LIMITE_LOGIN_IP = 30        # por IP, entre todas las cuentas
+LIMITE_REGISTRO = 10
+LIMITE_CODIGOS_IP = 20
+
+
+def _reglas_login(peticion: Request, email: str):
+    ip = ip_cliente(peticion)
+    return (f"login:{ip}:{email}", LIMITE_LOGIN_CUENTA, VENTANA_S), (f"login-ip:{ip}", LIMITE_LOGIN_IP, VENTANA_S)
+
 
 def _clave_codigos() -> str:
     return os.environ["JWT_SECRET_KEY"]  # la misma clave secreta que firma los tokens
@@ -196,9 +267,13 @@ def _sesion(usuario: dict) -> dict:
 
 
 @app.post("/api/auth/registro", status_code=201)
-def registrar_usuario(datos: RegistroIn, tareas: BackgroundTasks):
-    # El código de la placa demuestra que el usuario tiene acceso físico al dispositivo
+def registrar_usuario(datos: RegistroIn, tareas: BackgroundTasks, peticion: Request):
+    # El código de la placa demuestra que el usuario tiene acceso físico al dispositivo.
+    # Se limitan los fallos por IP para que no se pueda adivinar esa clave probando sin parar.
+    regla = (f"registro:{ip_cliente(peticion)}", LIMITE_REGISTRO, VENTANA_S)
+    exigir_margen(regla)
     if not api_key_valida(datos.dispositivo_id, datos.api_key):
+        registrar_fallo(regla)
         raise HTTPException(status_code=403, detail="API Key del dispositivo inválida")
 
     email = datos.email.strip().lower()
@@ -220,13 +295,17 @@ def registrar_usuario(datos: RegistroIn, tareas: BackgroundTasks):
 
 
 @app.post("/api/auth/login")
-def iniciar_sesion(datos: LoginIn):
+def iniciar_sesion(datos: LoginIn, peticion: Request):
     email = datos.email.strip().lower()
+    reglas = _reglas_login(peticion, email)
+    exigir_margen(*reglas)
     usuario = col_usuarios.find_one({"email": email})
 
     # Mismo mensaje para email inexistente y contraseña incorrecta (evita enumeración de usuarios)
     if not usuario or not verificar_password(datos.password, usuario["password_hash"]):
+        registrar_fallo(*reglas)
         raise HTTPException(status_code=401, detail="Credenciales incorrectas")
+    limitador.olvidar(reglas[0][0])
 
     # 403 y no 401: un 401 haría que la página cierre la sesión como si el token hubiera vencido
     if not usuario.get("correo_verificado", True):
@@ -236,10 +315,13 @@ def iniciar_sesion(datos: LoginIn):
 
 
 @app.post("/api/auth/verificar-correo")
-def verificar_correo(datos: CodigoIn):
+def verificar_correo(datos: CodigoIn, peticion: Request):
     email = datos.email.strip().lower()
+    regla = (f"codigo-ip:{ip_cliente(peticion)}", LIMITE_CODIGOS_IP, VENTANA_S)
+    exigir_margen(regla)
     usuario = col_usuarios.find_one({"email": email})
     if not usuario or not codigos.comprobar(col_codigos, _clave_codigos(), email, "verificar_correo", datos.codigo):
+        registrar_fallo(regla)
         raise HTTPException(status_code=400, detail="Código incorrecto o vencido")
 
     col_usuarios.update_one({"_id": usuario["_id"]}, {"$set": {"correo_verificado": True}})
@@ -264,16 +346,24 @@ def olvide_password(datos: EmailIn, tareas: BackgroundTasks):
 
 
 @app.post("/api/auth/restablecer-password")
-def restablecer_password(datos: RestablecerIn):
+def restablecer_password(datos: RestablecerIn, peticion: Request):
     email = datos.email.strip().lower()
+    regla = (f"codigo-ip:{ip_cliente(peticion)}", LIMITE_CODIGOS_IP, VENTANA_S)
+    exigir_margen(regla)
     usuario = col_usuarios.find_one({"email": email})
     if not usuario or not codigos.comprobar(col_codigos, _clave_codigos(), email, "recuperar_password", datos.codigo):
+        registrar_fallo(regla)
         raise HTTPException(status_code=400, detail="Código incorrecto o vencido")
 
-    # Recibir el código en el correo también demuestra que la persona es dueña de la dirección
+    # Recibir el código en el correo también demuestra que la persona es dueña de la dirección.
+    # Además se cierran todas las sesiones abiertas: si alguien tenía acceso, deja de tenerlo.
     col_usuarios.update_one(
         {"_id": usuario["_id"]},
-        {"$set": {"password_hash": hashear_password(datos.nueva), "correo_verificado": True}},
+        {"$set": {
+            "password_hash": hashear_password(datos.nueva),
+            "correo_verificado": True,
+            "token_valido_desde": datetime.now(timezone.utc),
+        }},
     )
     return {"status": "password_actualizada"}
 
@@ -315,6 +405,60 @@ def guardar_lectura(
 
 
 # --- Telemetría (usuario, protegida) ---
+
+@app.get("/api/riego/resumen")
+def resumen_riego(
+    offset_min: int = Query(0, ge=-840, le=840),
+    usuario: dict = Depends(verificar_usuario),
+):
+    """
+    Balance hídrico por zona: lo que pide la fórmula (FAO-56), lo que ya se regó hoy y ayer (día local)
+    y el déficit pendiente. Con una placa sin firmware v3.11 devuelve `disponible: false`.
+    """
+    dispositivo_id = _dispositivo_de_la_peticion(usuario)
+    hoy_local = (datetime.now(timezone.utc) + timedelta(minutes=offset_min)).date()
+    hoy_ini, hoy_fin = _rango_utc(hoy_local.isoformat(), 1, offset_min)
+    ayer_ini = hoy_ini - timedelta(days=1)
+
+    litros = {"hoy": {"a": 0.0, "b": 0.0}, "ayer": {"a": 0.0, "b": 0.0}}
+    cursor = col_lecturas.find(
+        {
+            "dispositivo_id": dispositivo_id,
+            "timestamp": {"$gte": ayer_ini, "$lt": hoy_fin},
+            "$or": [{"litros_a": {"$gt": 0}}, {"litros_b": {"$gt": 0}}],
+        },
+        {"_id": 0, "timestamp": 1, "litros_a": 1, "litros_b": 1},
+    )
+    for d in cursor:
+        dia = "hoy" if d["timestamp"] >= hoy_ini else "ayer"
+        litros[dia]["a"] += d.get("litros_a") or 0
+        litros[dia]["b"] += d.get("litros_b") or 0
+
+    ultima = col_lecturas.find_one(
+        {"dispositivo_id": dispositivo_id, "necesidad_a": {"$exists": True}},
+        sort=[("timestamp", DESCENDING)],
+    )
+    if not ultima:
+        return {"disponible": False, "fecha": hoy_local.isoformat()}
+
+    def zona(z: str) -> dict:
+        return {
+            "necesidad_l_dia": ultima.get(f"necesidad_{z}"),
+            "etc_mm_dia": ultima.get(f"etc_{z}"),
+            "deficit_l": ultima.get(f"deficit_{z}"),
+            "litros_hoy": round(litros["hoy"][z], 4),
+            "litros_ayer": round(litros["ayer"][z], 4),
+        }
+
+    return {
+        "disponible": True,
+        "fecha": hoy_local.isoformat(),
+        "actualizado": ultima["timestamp"].replace(tzinfo=timezone.utc),
+        "vpd_kpa": ultima.get("vpd_kpa"),
+        "zona_a": zona("a"),
+        "zona_b": zona("b"),
+    }
+
 
 @app.get("/api/lecturas/ultima")
 def obtener_ultima_lectura(usuario: dict = Depends(verificar_usuario)):
@@ -453,6 +597,106 @@ def solicitar_medicion_tds(datos: TdsSolicitudIn, usuario: dict = Depends(verifi
     return {"status": "solicitada", "solicitud_id": nueva["tds_solicitud_id"], "tipo": datos.tipo}
 
 
+# --- Calibración de los sensores de suelo ---
+
+CALIBRACION_DEFECTO = {k: v for k, v in CONFIG_DEFECTO.items() if k.startswith("suelo_")}
+CAL_MUESTRAS = 8            # últimas lecturas que se promedian
+CAL_VENTANA_S = 120         # solo cuentan lecturas de los últimos 2 min (la placa envía cada ~10 s)
+CAL_MIN_MUESTRAS = 3
+CAL_DISPERSION_MAX = 100    # cuentas de ADC: lecturas dentro de este margen cuentan como estables
+CAL_SEPARACION_MIN = 200    # diferencia mínima seco - húmedo; menos que eso no sirve para medir
+CAL_VALOR_MIN, CAL_VALOR_MAX = 100, 4000  # fuera de esto el sensor está desconectado o en cortocircuito
+
+
+def _calibracion_de(config: dict) -> dict:
+    return {k: int(config[k]) for k in CALIBRACION_DEFECTO}
+
+
+@app.post("/api/calibracion/capturar")
+def capturar_calibracion(datos: CalibracionIn, usuario: dict = Depends(verificar_usuario)):
+    """Fija el punto seco o húmedo de un sensor con lo que la placa está leyendo ahora (promedio de las últimas lecturas)."""
+    dispositivo_id = _dispositivo_de_la_peticion(usuario)
+    campo = f"crudo_{datos.zona}"
+    desde = datetime.now(timezone.utc) - timedelta(seconds=CAL_VENTANA_S)
+    recientes = list(
+        col_lecturas.find({"dispositivo_id": dispositivo_id, campo: {"$ne": None}, "timestamp": {"$gte": desde}})
+        .sort("timestamp", DESCENDING)
+        .limit(CAL_MUESTRAS)
+    )
+    if len(recientes) < CAL_MIN_MUESTRAS:
+        raise HTTPException(
+            status_code=409,
+            detail="La placa no está enviando la lectura cruda. Revisa que esté conectada y que tenga el firmware con calibración.",
+        )
+    # Se toma solo la racha estable más reciente: si acabas de mover el sensor, las lecturas de antes del
+    # cambio (en la tierra, por ejemplo) se descartan solas y bastan unas 3 lecturas nuevas (~30 s).
+    valores = []
+    for d in recientes:  # de la más nueva a la más vieja
+        candidato = valores + [d[campo]]
+        if max(candidato) - min(candidato) > CAL_DISPERSION_MAX:
+            break
+        valores = candidato
+    dispersion = max(valores) - min(valores)
+    if len(valores) < CAL_MIN_MUESTRAS:
+        variacion = max(d[campo] for d in recientes[:CAL_MIN_MUESTRAS]) - min(d[campo] for d in recientes[:CAL_MIN_MUESTRAS])
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"La lectura todavía no es estable (varía {variacion} cuentas en las últimas lecturas). "
+                "Deja el sensor quieto unos 30 s y vuelve a intentarlo."
+            ),
+        )
+    valor = round(sum(valores) / len(valores))
+    if not CAL_VALOR_MIN <= valor <= CAL_VALOR_MAX:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Lectura fuera de rango ({valor}). Revisa que el sensor esté conectado al pin correcto.",
+        )
+
+    config = _config_publica(dispositivo_id)
+    seco = valor if datos.punto == "seco" else int(config[f"suelo_seco_{datos.zona}"])
+    humedo = valor if datos.punto == "humedo" else int(config[f"suelo_humedo_{datos.zona}"])
+    if seco - humedo < CAL_SEPARACION_MIN:
+        otro = "húmedo" if datos.punto == "seco" else "seco"
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"El valor en seco debe ser mayor que el valor en húmedo por al menos {CAL_SEPARACION_MIN} cuentas "
+                f"(ahora: seco {seco}, húmedo {humedo}). Revisa que midiste el punto correcto o vuelve a fijar el punto {otro}."
+            ),
+        )
+
+    col_config.update_one(
+        {"dispositivo_id": dispositivo_id},
+        {"$set": {
+            f"suelo_{datos.punto}_{datos.zona}": valor,
+            "calibracion_actualizada_en": datetime.now(timezone.utc),
+        }},
+    )
+    nueva = _calibracion_de(_config_publica(dispositivo_id))
+    return {
+        "status": "calibracion_guardada",
+        "zona": datos.zona,
+        "punto": datos.punto,
+        "valor": valor,
+        "muestras": len(valores),
+        "dispersion": dispersion,
+        "calibracion": nueva,
+    }
+
+
+@app.post("/api/calibracion/restablecer")
+def restablecer_calibracion(datos: RestablecerCalibracionIn, usuario: dict = Depends(verificar_usuario)):
+    """Vuelve a los valores de fábrica (los del .ino) de una zona o de las dos."""
+    dispositivo_id = _dispositivo_de_la_peticion(usuario)
+    _config_publica(dispositivo_id)  # asegura que el documento exista
+    zonas = ("a", "b") if datos.zona == "todas" else (datos.zona,)
+    cambios = {f"suelo_{p}_{z}": CALIBRACION_DEFECTO[f"suelo_{p}_{z}"] for z in zonas for p in ("seco", "humedo")}
+    cambios["calibracion_actualizada_en"] = datetime.now(timezone.utc)
+    col_config.update_one({"dispositivo_id": dispositivo_id}, {"$set": cambios})
+    return {"status": "calibracion_restablecida", "calibracion": _calibracion_de(_config_publica(dispositivo_id))}
+
+
 # --- Configuración ---
 
 @app.get("/api/configuracion")
@@ -563,6 +807,10 @@ def _resumir(docs: list) -> dict:
     co2s = [d["co2_ppm"] for d in docs if d.get("co2_ppm") is not None]
     ts_a = [d["temp_suelo_a"] for d in docs if d.get("temp_suelo_a") is not None]
     ts_b = [d["temp_suelo_b"] for d in docs if d.get("temp_suelo_b") is not None]
+    # Litros: la placa informa lo regado desde el último envío confirmado, así que la suma del día es exacta.
+    hay_litros = any(d.get("litros_a") is not None or d.get("litros_b") is not None for d in docs)
+    litros_a = sum(d.get("litros_a") or 0 for d in docs)
+    litros_b = sum(d.get("litros_b") or 0 for d in docs)
 
     minutos = {"riego_a": 0.0, "riego_b": 0.0, "ventilador": 0.0, "hr_alta": 0.0, "temp_fuera": 0.0, "co2_alto": 0.0}
     for i, d in enumerate(docs[:-1]):
@@ -602,6 +850,8 @@ def _resumir(docs: list) -> dict:
         "co2_alto_min": round(minutos["co2_alto"], 1),
         "temp_suelo_a_prom": round(sum(ts_a) / len(ts_a), 1) if ts_a else None,
         "temp_suelo_b_prom": round(sum(ts_b) / len(ts_b), 1) if ts_b else None,
+        "riego_litros_a": round(litros_a, 4) if hay_litros else None,
+        "riego_litros_b": round(litros_b, 4) if hay_litros else None,
     }
 
     atenciones, grave = [], False
@@ -660,7 +910,7 @@ def historial_mes(
         {
             "_id": 0, "timestamp": 1, "temperatura": 1, "humedad_aire": 1, "nivel_tanque": 1,
             "bomba_a": 1, "bomba_b": 1, "valvula_activa": 1, "ventilador": 1,
-            "co2_ppm": 1,
+            "co2_ppm": 1, "litros_a": 1, "litros_b": 1,
         },
     ).sort("timestamp", 1)
     for d in cursor:
@@ -684,6 +934,10 @@ def historial_mes(
             "estado": resumen["estado"],
             "lecturas": resumen["lecturas"],
             "riego_min": round(resumen.get("riego_a_min", 0) + resumen.get("riego_b_min", 0), 1),
+            "riego_litros": (
+                round((resumen.get("riego_litros_a") or 0) + (resumen.get("riego_litros_b") or 0), 2)
+                if resumen.get("riego_litros_a") is not None else None
+            ),
             "valoracion_a": reg["valoracion_a"],
             "valoracion_b": reg["valoracion_b"],
             "tiene_nota": bool(reg["observacion"] or reg["etiquetas_a"] or reg["etiquetas_b"]),
@@ -820,11 +1074,15 @@ def cambiar_password(datos: CambioPasswordIn, usuario: dict = Depends(verificar_
         raise HTTPException(status_code=400, detail="La contraseña actual no es correcta")
     if datos.actual == datos.nueva:
         raise HTTPException(status_code=422, detail="La nueva contraseña debe ser distinta de la actual")
+    # Las demás sesiones (otros navegadores o un token robado) dejan de valer; esta recibe un token nuevo
     col_usuarios.update_one(
         {"_id": usuario["_id"]},
-        {"$set": {"password_hash": hashear_password(datos.nueva)}},
+        {"$set": {
+            "password_hash": hashear_password(datos.nueva),
+            "token_valido_desde": datetime.now(timezone.utc),
+        }},
     )
-    return {"status": "password_actualizada"}
+    return {"status": "password_actualizada", "token": crear_token(str(usuario["_id"]), usuario["email"])}
 
 
 MAX_FILAS_EXPORTACION = 200_000
@@ -864,13 +1122,22 @@ def exportar_lecturas(
         ("temp_suelo_b", ("temp_suelo_b",)),
         ("tds_ppm", ("tds_ppm",)),
         ("ec_us_cm", ("ec_us_cm",)),
+        ("vpd_kpa", ("vpd_kpa",)),
+        ("etc_a_mm_dia", ("etc_a",)),
+        ("etc_b_mm_dia", ("etc_b",)),
+        ("necesidad_a_l_dia", ("necesidad_a",)),
+        ("necesidad_b_l_dia", ("necesidad_b",)),
+        ("deficit_a_l", ("deficit_a",)),
+        ("deficit_b_l", ("deficit_b",)),
+        ("litros_a", ("litros_a",)),
+        ("litros_b", ("litros_b",)),
     ]
     booleanos = [("bomba_a", ("bomba_a", "valvula_activa")), ("bomba_b", ("bomba_b",)), ("ventilador", ("ventilador",))]
 
     def fmt(valor):
         if valor is None:
             return ""
-        texto = f"{valor:.2f}".rstrip("0").rstrip(".")
+        texto = f"{valor:.3f}".rstrip("0").rstrip(".")
         return texto.replace(".", ",") if excel else texto
 
     salida = io.StringIO()

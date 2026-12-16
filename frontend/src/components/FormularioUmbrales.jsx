@@ -25,7 +25,7 @@ export default function FormularioUmbrales({ zona, config, setConfig, guardando,
 
       <div className="grid grid-cols-2 gap-3">
         <div>
-          <label className="mb-1 block text-xs text-slate-400">Enciende bajo (%)</label>
+          <label className="mb-1 block text-xs text-slate-400">Piso: riega de emergencia bajo (%)</label>
           <input
             type="number"
             min="0"
@@ -36,7 +36,7 @@ export default function FormularioUmbrales({ zona, config, setConfig, guardando,
           />
         </div>
         <div>
-          <label className="mb-1 block text-xs text-slate-400">Apaga en (%)</label>
+          <label className="mb-1 block text-xs text-slate-400">Techo: no riega desde (%)</label>
           <input
             type="number"
             min="0"

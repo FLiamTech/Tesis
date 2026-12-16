@@ -65,6 +65,11 @@ export const SUSTRATO_COMO_SE_MIDE =
   'Mientras no haya un riego evaluado, el tipo se estima con la humedad actual del suelo, por eso puede cambiar al secarse o regarse. ' +
   'Pasados 15 min de un riego se confirma con la velocidad a la que baja la humedad: muy rápido tiende a arenoso, casi nada tiende a arcilloso.'
 
+// Calibración de los sensores de suelo (lectura cruda del ADC en aire seco / en agua). Deben coincidir con el .ino y el backend.
+export const CALIBRACION_FABRICA = { suelo_seco_a: 2350, suelo_humedo_a: 1280, suelo_seco_b: 2100, suelo_humedo_b: 1220 }
+export const CAL_DISPERSION_MAX = 100 // cuentas: lecturas dentro de este margen cuentan como estables
+export const CAL_MIN_MUESTRAS = 3 // lecturas estables seguidas que pide el servidor (~30 s)
+
 // Nivel del tanque (HC-SR04 convertido a %). Por debajo de "critico" se bloquea el riego.
 export const TANQUE = { bajo: 20, critico: 10 }
 

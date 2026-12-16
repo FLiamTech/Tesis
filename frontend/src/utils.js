@@ -207,3 +207,26 @@ export function calcularAlertas(ultima, config) {
   }
   return alertas
 }
+
+// Humedad (%) que daría una lectura cruda con una calibración dada: la misma regla de tres que usa la placa
+export function porcentajeConCalibracion(crudo, seco, humedo) {
+  if (seco === humedo) return null
+  return Math.round(limitar(((crudo - seco) / (humedo - seco)) * 100, 0, 100))
+}
+
+// Racha estable más reciente de una serie de lecturas crudas (la última es la más nueva): cuántas lecturas
+// seguidas caben en un margen de "tolerancia" cuentas. Es el mismo criterio que usa el servidor al calibrar.
+export function rachaEstable(valores, tolerancia) {
+  let minimo = Infinity
+  let maximo = -Infinity
+  let n = 0
+  for (let i = valores.length - 1; i >= 0; i--) {
+    const nuevoMin = Math.min(minimo, valores[i])
+    const nuevoMax = Math.max(maximo, valores[i])
+    if (nuevoMax - nuevoMin > tolerancia) break
+    minimo = nuevoMin
+    maximo = nuevoMax
+    n++
+  }
+  return { n, dispersion: n > 0 ? maximo - minimo : 0 }
+}
