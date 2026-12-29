@@ -4,6 +4,7 @@ import BarraNavegacion from './components/BarraNavegacion.jsx'
 import Encabezado from './components/Encabezado.jsx'
 import useInvernadero from './hooks/useInvernadero.js'
 import Login from './Login.jsx'
+import Ajustes from './pages/Ajustes.jsx'
 import Historial from './pages/Historial.jsx'
 import Noticias from './pages/Noticias.jsx'
 import Panel from './pages/Panel.jsx'
@@ -59,6 +60,7 @@ function Aplicacion({ sesion, onCerrarSesion, onNombreCambiado }) {
         />
 
         {pestana === 'panel' && <Panel datos={datos} />}
+        {pestana === 'ajustes' && <Ajustes datos={datos} />}
         {pestana === 'historial' && <Historial />}
         {pestana === 'noticias' && <Noticias />}
         {pestana === 'perfil' && (

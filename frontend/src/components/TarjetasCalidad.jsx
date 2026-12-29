@@ -121,7 +121,7 @@ function TarjetaSustrato({ zona, ultima, calidad, config, ahora }) {
   )
 }
 
-function TarjetaTds({ calidad, ahora, enviando, error, onMedir }) {
+export function TarjetaTds({ calidad, ahora, enviando, error, onMedir }) {
   const [tipo, setTipo] = useState('agua')
   const tds = calidad?.tds
   const solicitud = calidad?.tds_solicitud
@@ -220,14 +220,15 @@ function TarjetaTds({ calidad, ahora, enviando, error, onMedir }) {
   )
 }
 
-export default function TarjetasCalidad({ ultima, calidad, config, ahora, enviando, error, onMedir }) {
+export default function TarjetasCalidad({ ultima, calidad, config, ahora }) {
   return (
-    <section aria-label="Aire, agua y sustrato" className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
-      <TarjetaCO2 ultima={ultima} />
+    <section aria-label="Aire y sustrato" className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-3">
       {ZONAS.map((zona) => (
         <TarjetaSustrato key={zona.id} zona={zona} ultima={ultima} calidad={calidad} config={config} ahora={ahora} />
       ))}
-      <TarjetaTds calidad={calidad} ahora={ahora} enviando={enviando} error={error} onMedir={onMedir} />
+      <div className="col-span-2 lg:col-span-1">
+        <TarjetaCO2 ultima={ultima} />
+      </div>
     </section>
   )
 }

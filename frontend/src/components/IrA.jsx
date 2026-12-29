@@ -1,14 +1,12 @@
 import { useEffect, useState } from 'react'
-import { ChevronUp, Droplets, Fan, Gauge, LineChart, ListTree, Sprout, Waves, X } from 'lucide-react'
+import { ChevronUp, Droplets, Fan, ListTree, Sprout, Waves, X } from 'lucide-react'
 
 // Atajos del panel: cada uno lleva a una seccion (el id esta en Panel.jsx).
 const ATAJOS = [
   { id: 'estado', etiqueta: 'Estado de las plantas', icono: Sprout },
-  { id: 'agua', etiqueta: 'Agua y suelo', icono: Droplets },
+  { id: 'agua', etiqueta: 'Suelo y sensores', icono: Droplets },
   { id: 'riego', etiqueta: 'Bombas y riego', icono: Waves },
   { id: 'ventilador', etiqueta: 'Ventilador', icono: Fan },
-  { id: 'calibracion', etiqueta: 'Calibración', icono: Gauge },
-  { id: 'graficas', etiqueta: 'Gráficas', icono: LineChart },
 ]
 
 function irA(id) {

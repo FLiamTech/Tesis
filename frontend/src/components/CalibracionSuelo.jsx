@@ -58,7 +58,7 @@ function BloqueZona({ zona, ultima, historial, config, ocupado, mensaje, onCaptu
             {recientes.length > 0 &&
               (estable
                 ? `Lectura estable (${racha.n} seguidas, ±${racha.dispersion}).`
-                : 'Todavía no es estable: deja el sensor quieto unos 30 s.')}
+                : 'Todavía no es estable: deja el sensor quieto unos 3 min (llega una lectura por minuto).')}
           </>
         ) : (
           'La placa aún no envía la lectura cruda: hace falta el firmware con calibración.'
@@ -92,11 +92,11 @@ function BloqueZona({ zona, ultima, historial, config, ocupado, mensaje, onCaptu
 }
 
 // Calibración de los sensores capacitivos de suelo desde la página (sin reprogramar la placa)
-export default function CalibracionSuelo({ ultima, historial, config, setConfig, ahora }) {
+export default function CalibracionSuelo({ ultima, historial, config, setConfig, ahora, abierta = false }) {
   const { ocupado, mensajes, capturar, restablecer } = useCalibracion(setConfig)
 
   return (
-    <details className="group rounded-2xl border border-slate-800 bg-slate-900">
+    <details open={abierta} className="group rounded-2xl border border-slate-800 bg-slate-900">
       <summary className="flex cursor-pointer list-none items-center gap-2 p-5 text-base font-semibold text-slate-100">
         <SlidersHorizontal className="h-5 w-5 text-slate-400" />
         Calibración de sensores de suelo
@@ -111,13 +111,13 @@ export default function CalibracionSuelo({ ultima, historial, config, setConfig,
         </p>
 
         <ol className="list-decimal space-y-1 pl-5 text-sm text-slate-300">
-          <li>Saca el sensor del sustrato y déjalo en el aire, sin tocar la parte metálica. Espera unos 30 s.</li>
+          <li>Saca el sensor del sustrato y déjalo en el aire, sin tocar la parte metálica. Espera unos 3 min (la placa envía una lectura por minuto).</li>
           <li>Pulsa <strong>Fijar SECO</strong> cuando la lectura se vea estable.</li>
           <li>
             Sumerge el sensor en un vaso con agua <strong>solo hasta la línea marcada</strong>: la parte electrónica no
-            debe mojarse. Espera unos 30 s.
+            debe mojarse. Espera otros 3 min.
           </li>
-          <li>Pulsa <strong>Fijar HÚMEDO</strong>, devuelve el sensor a la planta y la placa usará los valores nuevos en unos segundos.</li>
+          <li>Pulsa <strong>Fijar HÚMEDO</strong>, devuelve el sensor a la planta y la placa usará los valores nuevos en menos de 30 s.</li>
         </ol>
 
         <div className="grid gap-4 md:grid-cols-2">
