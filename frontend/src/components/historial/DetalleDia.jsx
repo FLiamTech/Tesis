@@ -1,4 +1,4 @@
-import { AlertTriangle, CheckCircle2, Cloud, Droplets, Fan, Sprout, Thermometer, Waves, Wind } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, Cloud, Droplets, Fan, FlaskConical, Sprout, Thermometer, Waves, Wind } from 'lucide-react'
 import {
   CartesianGrid,
   Line,
@@ -9,7 +9,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
-import { CO2, RANGO_TEMP_SUELO, RANGO_TEMPERATURA, UMBRAL_HONGOS } from '../../constantes.js'
+import { CO2, PH_ROSAS, RANGO_TEMP_SUELO, RANGO_TEMPERATURA, UMBRAL_HONGOS } from '../../constantes.js'
 import { formatearDuracion, formatearHora, formatoEje } from '../../utils.js'
 import { Tarjeta } from '../ui.jsx'
 
@@ -184,6 +184,15 @@ export default function DetalleDia({ fecha, detalle }) {
                 titulo="CO₂ equivalente (aprox.)"
                 valor={numero(resumen.co2_prom, ' ppm')}
                 detalle={`Máx. ${numero(resumen.co2_max, ' ppm')} · ${minutos(resumen.co2_alto_min)} sobre ${CO2.alto}`}
+              />
+            )}
+            {resumen.ph_prom != null && (
+              <Dato
+                icono={FlaskConical}
+                color="text-fuchsia-300"
+                titulo="pH del suelo"
+                valor={`Prom. ${resumen.ph_prom.toFixed(1)}`}
+                detalle={`Mín. ${resumen.ph_min.toFixed(1)} · Máx. ${resumen.ph_max.toFixed(1)} · ${minutos(resumen.ph_fuera_min)} fuera de ${PH_ROSAS.min}–${PH_ROSAS.max}`}
               />
             )}
             {(resumen.temp_suelo_a_prom != null || resumen.temp_suelo_b_prom != null) && (

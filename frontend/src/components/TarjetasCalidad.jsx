@@ -1,11 +1,11 @@
 import { useState } from 'react'
 import { Cloud, FlaskConical, Sprout } from 'lucide-react'
-import { CO2, RANGO_TEMP_SUELO, SUSTRATO_A_TIPO, SUSTRATO_COMO_SE_MIDE, TDS, TIPOS_SUELO, ZONAS } from '../constantes.js'
+import { CO2, RANGO_TEMP_SUELO, SUSTRATO_A_TIPO, SUSTRATO_COMO_SE_MIDE, TDS, TDS_FERT, TIPOS_SUELO, ZONAS } from '../constantes.js'
 import { estadoCO2, estadoSuelo, estadoTds, estadoTempSuelo, hace, parsearFecha, umbrales } from '../utils.js'
 import { Etiqueta, Pista } from './ui.jsx'
 import { Fila, TarjetaMedida, Valor } from './TarjetasSensores.jsx'
 
-const ESPERA_MAX_MS = 60 * 1000 // la placa consulta la configuración cada ~5 s; pasado esto se da por perdida
+const ESPERA_MAX_MS = 150 * 1000 // la placa consulta la configuración cada 30 s, mide y envía al terminar; pasado esto se da por perdida
 
 function TarjetaCO2({ ultima }) {
   const valor = ultima?.co2_ppm
@@ -143,16 +143,29 @@ function TarjetaTds({ calidad, ahora, enviando, error, onMedir }) {
         {estado && <Etiqueta tono={estado.tono}>{estado.texto}</Etiqueta>}
       </Fila>
       <div className="mt-4">
-        <Pista
-          valor={tds && tds.tipo !== 'fertilizante' ? tds.ppm : null}
-          desde={0}
-          hasta={1000}
-          ideal={[0, TDS.bueno]}
-          riesgo={[TDS.alto, 1000]}
-          tono={estado?.tono}
-          extremos={['Pura', 'Salina']}
-          descripcion="Sólidos disueltos totales del agua del tanque"
-        />
+        {tds?.tipo === 'fertilizante' ? (
+          <Pista
+            valor={tds.ppm}
+            desde={0}
+            hasta={TDS_FERT.escala}
+            ideal={[TDS_FERT.suave, TDS_FERT.optimo]}
+            riesgo={[TDS_FERT.limite, TDS_FERT.escala]}
+            tono={estado?.tono}
+            extremos={['Suave', 'Muy fuerte']}
+            descripcion="Sólidos disueltos de la solución con fertilizante"
+          />
+        ) : (
+          <Pista
+            valor={tds ? tds.ppm : null}
+            desde={0}
+            hasta={1000}
+            ideal={[0, TDS.bueno]}
+            riesgo={[TDS.alto, 1000]}
+            tono={estado?.tono}
+            extremos={['Pura', 'Salina']}
+            descripcion="Sólidos disueltos totales del agua del tanque"
+          />
+        )}
       </div>
       <p className="mt-2 text-xs text-slate-400">
         {tds
@@ -160,7 +173,9 @@ function TarjetaTds({ calidad, ahora, enviando, error, onMedir }) {
           : 'Aún no hay mediciones del tanque'}
       </p>
       <p className="mt-1 text-[11px] text-slate-500">
-        Agua de riego: hasta {TDS.bueno} ppm buena, sobre {TDS.alto} ppm riesgo de sales (referencia provisional).
+        {tds?.tipo === 'fertilizante'
+          ? `Con fertilizante: ${TDS_FERT.suave}–${TDS_FERT.optimo} ppm dosis óptima; desde ${TDS_FERT.limite} ppm (${TDS_FERT.limite * 2} µS/cm) sobre el límite para rosas (referencia provisional).`
+          : `Agua de riego: hasta ${TDS.bueno} ppm buena, sobre ${TDS.alto} ppm riesgo de sales (referencia provisional).`}
       </p>
 
       <div className="mt-3 border-t border-slate-800 pt-3">
@@ -188,7 +203,7 @@ function TarjetaTds({ calidad, ahora, enviando, error, onMedir }) {
           onClick={() => onMedir(tipo)}
           className="mt-2 w-full rounded-xl bg-cyan-500 px-3 py-2 text-sm font-semibold text-slate-950 transition-colors hover:bg-cyan-400 disabled:cursor-not-allowed disabled:opacity-50"
         >
-          {enCurso ? 'Midiendo… (unos segundos)' : 'Medir ahora'}
+          {enCurso ? 'Midiendo… (puede tardar hasta 1–2 min)' : 'Medir ahora'}
         </button>
         {sinRespuesta && !error && (
           <p role="status" className="mt-2 text-xs text-amber-300">

@@ -27,7 +27,14 @@ export const UMBRAL_HONGOS = 80
 // de rosas antes de citarlos en la tesis. Si se cambian aquí, cambiar también las constantes del backend.
 export const RANGO_TEMP_SUELO = { min: 16, max: 25 } // °C en la zona de raíces
 export const CO2 = { optimo: 900, alto: 1250 } // ppm equivalentes (MQ-135, aproximado)
+// pH del sustrato de rosas que adopta el proyecto (igual que el firmware y el backend). Es una referencia del proyecto.
+export const PH_ROSAS = { min: 6.0, max: 6.5 }
+export const PH_ROSAS_TEXTO = `${PH_ROSAS.min.toFixed(1)}–${PH_ROSAS.max.toFixed(1)}` // «6.0–6.5» (sin esto JS imprime «6–6.5»)
+// Diferencias a partir de las cuales se avisa de revisar un sensor propio frente al industrial (criterio visual, no norma)
+export const DIF_REVISAR = { humedad: 5, temperatura: 1.5 }
 export const TDS = { bueno: 350, alto: 700 } // ppm del agua de riego (sin fertilizante)
+// Solución con fertilizante (ppm TDS = µS/cm / 2): 500–950 ppm es el tramo óptimo del firmware; 1000 ppm (2000 µS/cm) es el límite para rosas
+export const TDS_FERT = { suave: 500, optimo: 950, limite: 1000, escala: 2000 }
 
 // Tipos de suelo que calcula la placa (campo tipo_suelo_a/b). Son una TENDENCIA estimada con la humedad
 // del sustrato y, tras un riego, con su velocidad de drenaje: no es un análisis de textura de laboratorio.
@@ -66,9 +73,10 @@ export const SUSTRATO_COMO_SE_MIDE =
   'Pasados 15 min de un riego se confirma con la velocidad a la que baja la humedad: muy rápido tiende a arenoso, casi nada tiende a arcilloso.'
 
 // Calibración de los sensores de suelo (lectura cruda del ADC en aire seco / en agua). Deben coincidir con el .ino y el backend.
-export const CALIBRACION_FABRICA = { suelo_seco_a: 2350, suelo_humedo_a: 1280, suelo_seco_b: 2100, suelo_humedo_b: 1220 }
+// Valores de fábrica: los mismos del firmware v3.14 y del backend (alineados contra el sensor industrial RS485)
+export const CALIBRACION_FABRICA = { suelo_seco_a: 1752, suelo_humedo_a: 860, suelo_seco_b: 1490, suelo_humedo_b: 595 }
 export const CAL_DISPERSION_MAX = 100 // cuentas: lecturas dentro de este margen cuentan como estables
-export const CAL_MIN_MUESTRAS = 3 // lecturas estables seguidas que pide el servidor (~30 s)
+export const CAL_MIN_MUESTRAS = 3 // lecturas estables seguidas que pide el servidor (~3 min con una lectura por minuto)
 
 // Nivel del tanque (HC-SR04 convertido a %). Por debajo de "critico" se bloquea el riego.
 export const TANQUE = { bajo: 20, critico: 10 }
@@ -80,8 +88,12 @@ export const HISTERESIS_VENTILADOR = 1
 // Poner en true para mostrarlos (el backend y el simulador ya lo soportan).
 export const VENTILADOR_MANUAL_HABILITADO = false
 
-export const INTERVALO_REFRESCO_MS = 4000
-export const LECTURAS_HISTORIAL = 60
+// La placa envía una lectura por minuto (ahorro de datos del hotspot), así que la página consulta cada 15 s y,
+// cuando hay una lectura nueva, pide solo lo que falta del historial.
+export const INTERVALO_REFRESCO_MS = 15000
+export const LECTURAS_HISTORIAL = 60 // 1 hora de historial con una lectura por minuto
+// Sin lecturas nuevas durante este tiempo (3 envíos perdidos) la placa se muestra como «Sin conexión»
+export const SIN_SENAL_MS = 3 * 60 * 1000
 
 // Etiquetas rápidas para describir el estado de las plantas en el Historial
 // (los ids deben coincidir con ETIQUETAS_VALIDAS del backend)

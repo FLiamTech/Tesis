@@ -55,5 +55,12 @@ export default function useCalidad() {
     }
   }, [])
 
-  return { calidad, enviando, error, solicitarTds }
+  // Para refrescar cuando otra parte de la página cambia algo que afecta a la calidad (p. ej. el factor del TDS)
+  const recargar = useCallback(() => {
+    pedirCalidad().then((datos) => {
+      if (datos) setCalidad(datos)
+    })
+  }, [])
+
+  return { calidad, enviando, error, solicitarTds, recargar }
 }

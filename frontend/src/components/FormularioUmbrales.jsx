@@ -16,6 +16,9 @@ export default function FormularioUmbrales({ zona, config, setConfig, guardando,
       [campoMax]: zona.recomendado.max,
     }))
 
+  const igualARecomendado =
+    Number(config[campoMin]) === zona.recomendado.min && Number(config[campoMax]) === zona.recomendado.max
+
   return (
     <div className="space-y-3">
       <h4 className="flex items-center gap-2 text-sm font-semibold text-slate-100">
@@ -56,6 +59,11 @@ export default function FormularioUmbrales({ zona, config, setConfig, guardando,
         >
           Usar recomendados ({zona.recomendado.min}–{zona.recomendado.max}%)
         </button>
+        {!igualARecomendado && (
+          <span className="text-xs text-amber-300/90">
+            Ahora: {config[campoMin]}–{config[campoMax]} % (distinto del recomendado)
+          </span>
+        )}
         <button
           type="button"
           onClick={() => onGuardar()}

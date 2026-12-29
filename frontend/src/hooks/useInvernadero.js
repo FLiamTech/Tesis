@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { fetchAutenticado } from '../api.js'
-import { INTERVALO_REFRESCO_MS, LECTURAS_HISTORIAL, ZONAS } from '../constantes.js'
+import { INTERVALO_REFRESCO_MS, LECTURAS_HISTORIAL, SIN_SENAL_MS, ZONAS } from '../constantes.js'
 import { calcularTramos, normalizarLectura } from '../utils.js'
 
 const CONFIG_INICIAL = {
@@ -13,10 +13,10 @@ const CONFIG_INICIAL = {
   bomba_a_manual: false,
   bomba_b_manual: false,
   ventilador_manual: null,
-  suelo_seco_a: 2350,
-  suelo_humedo_a: 1280,
-  suelo_seco_b: 2100,
-  suelo_humedo_b: 1220,
+  suelo_seco_a: 1752,
+  suelo_humedo_a: 860,
+  suelo_seco_b: 1490,
+  suelo_humedo_b: 595,
 }
 
 // Peticiones de lectura: devuelven datos (o null si falla) y no tocan el estado de React
@@ -35,15 +35,23 @@ async function pedirConfiguracion() {
 }
 
 // null = no hubo conexión; "ultima" o "historial" quedan undefined si el servidor no los entregó
-async function pedirTelemetria() {
+// Ahorro de datos: se pide siempre la última lectura (pequeña) y el historial solo cuando hay una lectura nueva,
+// y entonces únicamente las lecturas posteriores a la que ya se tiene.
+async function pedirTelemetria(historialPrevio) {
   try {
-    const [resUltima, resHistorial] = await Promise.all([
-      fetchAutenticado('/api/lecturas/ultima'),
-      fetchAutenticado(`/api/lecturas/historial?limite=${LECTURAS_HISTORIAL}`),
-    ])
-
+    const resUltima = await fetchAutenticado('/api/lecturas/ultima')
     const ultima = resUltima.ok ? normalizarLectura(await resUltima.json()) : undefined
-    const historial = resHistorial.ok ? (await resHistorial.json()).map(normalizarLectura) : undefined
+    const previa = historialPrevio.length ? historialPrevio[historialPrevio.length - 1] : null
+
+    let historial
+    if (!(ultima && previa && ultima.t === previa.t)) {
+      const desde = previa ? `&desde=${encodeURIComponent(previa.timestamp)}` : ''
+      const resHistorial = await fetchAutenticado(`/api/lecturas/historial?limite=${LECTURAS_HISTORIAL}${desde}`)
+      if (resHistorial.ok) {
+        const nuevas = (await resHistorial.json()).map(normalizarLectura)
+        historial = previa ? [...historialPrevio, ...nuevas].slice(-LECTURAS_HISTORIAL) : nuevas
+      }
+    }
 
     return { ultima, historial }
   } catch (err) {
@@ -61,12 +69,13 @@ export default function useInvernadero() {
   const [guardando, setGuardando] = useState(false)
   const [mensaje, setMensaje] = useState(null) // { tipo: 'ok' | 'error', texto }
   const [ahora, setAhora] = useState(() => Date.now())
+  const historialRef = useRef([])
 
   useEffect(() => {
     let activo = true
 
     const refrescarTelemetria = () =>
-      pedirTelemetria().then((telemetria) => {
+      pedirTelemetria(historialRef.current).then((telemetria) => {
         if (!activo) return
         if (!telemetria) {
           setConectado(false)
@@ -74,21 +83,34 @@ export default function useInvernadero() {
         }
         if (telemetria.ultima) {
           setUltima(telemetria.ultima)
-          setConectado(true)
+          // «En línea» = la placa envió algo reciente (no solo que el servidor respondió)
+          setConectado(Date.now() - telemetria.ultima.t < SIN_SENAL_MS)
         }
-        if (telemetria.historial) setHistorial(telemetria.historial)
+        if (telemetria.historial) {
+          historialRef.current = telemetria.historial
+          setHistorial(telemetria.historial)
+        }
         setAhora(Date.now())
       })
+
+    // Con la pestaña oculta no se consulta (ahorra datos); al volver se actualiza al instante
+    const alCambiarVisibilidad = () => {
+      if (!document.hidden) refrescarTelemetria()
+    }
+    document.addEventListener('visibilitychange', alCambiarVisibilidad)
 
     pedirConfiguracion().then((cargada) => {
       if (activo && cargada) setConfig(cargada)
     })
     refrescarTelemetria()
-    const intervalo = setInterval(refrescarTelemetria, INTERVALO_REFRESCO_MS)
+    const intervalo = setInterval(() => {
+      if (!document.hidden) refrescarTelemetria()
+    }, INTERVALO_REFRESCO_MS)
 
     return () => {
       activo = false
       clearInterval(intervalo)
+      document.removeEventListener('visibilitychange', alCambiarVisibilidad)
     }
   }, [])
 

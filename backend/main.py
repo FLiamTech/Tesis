@@ -31,7 +31,7 @@ PRODUCCION = os.getenv("ENTORNO", "desarrollo").strip().lower() == "produccion"
 app = FastAPI(
     title="Api Invernadero IoT - Cultivo de Rosas",
     description="Backend para telemetría de sensores y control de riego automatizado",
-    version="3.9.0",
+    version="3.13.0",
     docs_url=None if PRODUCCION else "/docs",
     redoc_url=None if PRODUCCION else "/redoc",
     openapi_url=None if PRODUCCION else "/openapi.json",
@@ -91,12 +91,47 @@ CONFIG_DEFECTO = {
     "tds_tipo": "agua",        # "agua" o "fertilizante" (etiqueta de la última solicitud)
     "tanque_fertilizante": False,  # La placa lo lee para clasificar el TDS; sigue la última elección de "Medir ahora"
     # Calibración de los sensores capacitivos de suelo: lectura cruda del ADC (0-4095) en aire seco y en
-    # suelo saturado. La placa convierte cada lectura a % con estos dos puntos. Valores de fábrica = los del .ino.
-    "suelo_seco_a": 2350,
-    "suelo_humedo_a": 1280,
-    "suelo_seco_b": 2100,
-    "suelo_humedo_b": 1220,
+    # suelo saturado. La placa convierte cada lectura a % con estos dos puntos. Valores de fábrica = los del .ino
+    # (firmware v3.14: alineados contra el sensor industrial RS485, ~16.5 % con crudo A=1605 y B=1342).
+    "suelo_seco_a": 1752,
+    "suelo_humedo_a": 860,
+    "suelo_seco_b": 1490,
+    "suelo_humedo_b": 595,
+    # Fertilizante (v3.11.0). El agricultor elige el tipo de producto y copia la dosis de la etiqueta.
+    "tds_factor": 1.0,            # ajuste de la sonda TDS (la placa lo aplica; sin pantalla de calibración por ahora, 1.0 = sin ajuste)
+    "tanque_litros": 10.0,        # volumen de la solución del tanque (el prototipo usa ~10 L)
+    "fert_tipo": "balanceado",    # ver PRODUCTOS_FERTILIZANTE
+    "fert_dosis": 1.0,            # dosis de la etiqueta: gramos (o mL) de producto por litro de agua
+    "fert_unidad": "g",           # "g" o "ml"
+    "fert_us_por_g_l": 860,       # cuántos uS/cm sube la EC por cada g/L (o mL/L); se afina con "Aprender del producto"
 }
+
+# Tipos de fertilizante que ofrece la página. `us_por_dosis` es una referencia para comprobar la mezcla con la sonda:
+# 20-20-20 = 0.43 mmhos/cm por cada 100 ppm N (hoja técnica de Peters Professional) y 1 g/L aporta 200 ppm N -> ~860 uS/cm.
+# Los demás valores son APROXIMADOS: afinarlos con "Aprender del producto". Los orgánicos no se verifican con la sonda.
+PRODUCTOS_FERTILIZANTE = {
+    "balanceado": {
+        "nombre": "Soluble balanceado",
+        "ejemplo": "NPK 20-20-20 o similar, en polvo",
+        "dosis": 1.0, "unidad": "g", "us_por_dosis": 860, "verificable": True,
+    },
+    "floracion": {
+        "nombre": "Soluble para floración",
+        "ejemplo": "alto en fósforo y potasio (por ejemplo 10-30-20), en polvo",
+        "dosis": 1.0, "unidad": "g", "us_por_dosis": 800, "verificable": True,
+    },
+    "organico": {
+        "nombre": "Orgánico líquido",
+        "ejemplo": "humus líquido, biol, té de compost",
+        "dosis": 5.0, "unidad": "ml", "us_por_dosis": 0, "verificable": False,
+    },
+    "otro": {
+        "nombre": "Otro producto",
+        "ejemplo": "uso la dosis que dice su etiqueta",
+        "dosis": 1.0, "unidad": "g", "us_por_dosis": 860, "verificable": True,
+    },
+}
+EC_MAX_ROSAS_US = 2000   # 2.0 dS/m: límite superior citado para la solución nutritiva de rosas (Farnham et al., 1985)
 
 
 # ---------- Modelos ----------
@@ -141,6 +176,11 @@ class LecturaIn(BaseModel):
     deficit_b: Optional[float] = Field(None, ge=-5, le=5)
     litros_a: Optional[float] = Field(None, ge=0, le=5)             # litros regados desde el último envío confirmado
     litros_b: Optional[float] = Field(None, ge=0, le=5)
+    ec_crudo_us_cm: Optional[float] = Field(None, ge=0, le=10000)   # EC de la sonda TDS sin el factor de calibración
+    # Sensor de suelo industrial RS485 / Modbus (firmware v3.14). Opcionales: la placa los omite si el sensor no responde.
+    humedad_rs485: Optional[float] = Field(None, ge=0, le=100)      # humedad volumétrica del suelo (%)
+    temp_rs485: Optional[float] = Field(None, ge=-20, le=70)        # temperatura del suelo (°C)
+    ph_suelo: Optional[float] = Field(None, ge=0, le=14)            # pH del suelo
 
 
 class ConfiguracionIn(BaseModel):
@@ -165,7 +205,23 @@ class RestablecerCalibracionIn(BaseModel):
 
 
 class TdsSolicitudIn(BaseModel):
-    tipo: Literal["agua", "fertilizante"] = "agua"
+    tipo: Literal["agua", "fertilizante", "patron"] = "agua"   # "patron": sonda en una solución de referencia (para calibrar)
+
+
+class FertilizanteIn(BaseModel):
+    tanque_litros: float = Field(..., ge=1, le=1000)
+    fert_tipo: Literal["balanceado", "floracion", "organico", "otro"]
+    fert_dosis: float = Field(..., gt=0, le=50)          # gramos o mL por litro, como dice la etiqueta
+    fert_unidad: Literal["g", "ml"] = "g"
+
+
+class TdsCalibrarIn(BaseModel):
+    referencia_us: float = Field(..., ge=100, le=20000)   # valor real de la solución patrón o del medidor de referencia
+    origen: Literal["patron", "medidor"] = "patron"
+
+
+class AprenderProductoIn(BaseModel):
+    gramos: float = Field(..., gt=0, le=1000)             # gramos de producto que se disolvieron en el tanque
 
 
 class RegistroIn(BaseModel):
@@ -477,11 +533,17 @@ def obtener_ultima_lectura(usuario: dict = Depends(verificar_usuario)):
 @app.get("/api/lecturas/historial")
 def obtener_historial(
     limite: int = 50,
+    desde: Optional[datetime] = None,
     usuario: dict = Depends(verificar_usuario),
 ):
+    """Últimas lecturas, de la más antigua a la más reciente. Con `desde` solo las posteriores a esa fecha
+    (la página lo usa para pedir únicamente lo nuevo y gastar menos datos)."""
     dispositivo_id = _dispositivo_de_la_peticion(usuario)
+    filtro = {"dispositivo_id": dispositivo_id}
+    if desde is not None:
+        filtro["timestamp"] = {"$gt": _a_utc(desde)}
     cursor = (
-        col_lecturas.find({"dispositivo_id": dispositivo_id})
+        col_lecturas.find(filtro)
         .sort("timestamp", DESCENDING)
         .limit(limite)
     )
@@ -503,7 +565,7 @@ DRENAJE_RAPIDO = 0.75
 DRENAJE_LENTO = 0.12
 HUMEDAD_SECA_POST_RIEGO = 35.0  # si tras regar queda por debajo, el sustrato retiene poco
 
-TDS_PENDIENTE_MAX_S = 60  # evita que se repita el botón mientras la placa todavía está midiendo
+TDS_PENDIENTE_MAX_S = 150  # la placa consulta cada 30 s, mide y envía al terminar; evita que se repita el botón mientras la placa todavía está midiendo
 
 
 def clasificar_sustrato(tasa: float, humedad: Optional[float]) -> str:
@@ -522,6 +584,32 @@ def _ultima_con(dispositivo_id: str, campo: str) -> Optional[dict]:
     )
 
 
+def _ultima_tds(dispositivo_id: str, solo_patron: bool = False, tipo: Optional[str] = None) -> Optional[dict]:
+    """Última medición de TDS. Por defecto ignora las hechas en solución patrón (no son del tanque)."""
+    filtro: dict = {"dispositivo_id": dispositivo_id, "tds_ppm": {"$ne": None}}
+    if solo_patron:
+        filtro["tds_tipo"] = "patron"
+    elif tipo:
+        filtro["tds_tipo"] = tipo
+    else:
+        filtro["tds_tipo"] = {"$ne": "patron"}
+    return col_lecturas.find_one(filtro, sort=[("timestamp", DESCENDING)])
+
+
+# Rango de pH que el proyecto adopta para el sustrato de rosas (el mismo del firmware). Es una referencia del
+# proyecto: debe contrastarse con la bibliografía del cultivo y con el sustrato real antes de citarlo.
+PH_ROSAS_MIN, PH_ROSAS_MAX = 6.0, 6.5
+RS485_VIGENTE_S = 300   # una lectura RS485 más vieja que esto se avisa como desactualizada
+
+
+def clasificar_ph(ph: float) -> str:
+    if ph < PH_ROSAS_MIN:
+        return "acido"
+    if ph > PH_ROSAS_MAX:
+        return "alcalino"
+    return "optimo"
+
+
 @app.get("/api/calidad")
 def obtener_calidad(usuario: dict = Depends(verificar_usuario)):
     """Últimos valores de las magnitudes que la placa envía solo de vez en cuando (TDS y drenaje)."""
@@ -529,14 +617,16 @@ def obtener_calidad(usuario: dict = Depends(verificar_usuario)):
     config = _config_publica(dispositivo_id)
 
     tds = None
-    doc = _ultima_con(dispositivo_id, "tds_ppm")
+    doc = _ultima_tds(dispositivo_id)
     if doc:
         tds = {
             "ppm": doc["tds_ppm"],
             "ec_us_cm": doc.get("ec_us_cm"),
+            "ec_crudo_us_cm": doc.get("ec_crudo_us_cm"),
             "tipo": doc.get("tds_tipo", "automatica"),
             "timestamp": doc["timestamp"],
         }
+    patron = _ultima_tds(dispositivo_id, solo_patron=True)
 
     sustrato = {}
     for zona in ("a", "b"):
@@ -553,10 +643,56 @@ def obtener_calidad(usuario: dict = Depends(verificar_usuario)):
         else:
             sustrato[zona] = None
 
+    # Sensor industrial RS485: última lectura con pH, comparada con los capacitivos y las DS18B20 del mismo envío
+    suelo_rs485 = None
+    doc = _ultima_con(dispositivo_id, "ph_suelo")
+    if doc:
+        ahora = datetime.now(timezone.utc)
+        edad = max(0.0, (ahora - _a_utc(doc["timestamp"])).total_seconds())
+        desde = ahora - timedelta(hours=24)
+        phs = [
+            d["ph_suelo"]
+            for d in col_lecturas.find(
+                {"dispositivo_id": dispositivo_id, "ph_suelo": {"$ne": None}, "timestamp": {"$gte": desde}},
+                {"ph_suelo": 1, "_id": 0},
+            )
+        ]
+
+        def _dif(a, b):
+            return round(a - b, 1) if a is not None and b is not None else None
+
+        hum, tmp = doc.get("humedad_rs485"), doc.get("temp_rs485")
+        suelo_rs485 = {
+            "ph": doc["ph_suelo"],
+            "humedad": hum,
+            "temperatura": tmp,
+            "estado_ph": clasificar_ph(doc["ph_suelo"]),
+            "ph_rango": [PH_ROSAS_MIN, PH_ROSAS_MAX],
+            "timestamp": doc["timestamp"],
+            "edad_s": round(edad),
+            "desactualizada": edad > RS485_VIGENTE_S,
+            "ph_24h": {
+                "min": round(min(phs), 1), "max": round(max(phs), 1), "prom": round(sum(phs) / len(phs), 2), "n": len(phs),
+            } if phs else None,
+            # diferencia de cada sensor propio frente al industrial (positivo = el nuestro marca más)
+            "comparacion": {
+                "humedad_a": _dif(doc.get("humedad_suelo_a"), hum),
+                "humedad_b": _dif(doc.get("humedad_suelo_b"), hum),
+                "temp_a": _dif(doc.get("temp_suelo_a"), tmp),
+                "temp_b": _dif(doc.get("temp_suelo_b"), tmp),
+            },
+        }
+
     solicitud = int(config["tds_solicitud_id"])
     atendida = int(config["tds_atendida_id"])
     return {
+        "suelo_rs485": suelo_rs485,
         "tds": tds,
+        "tds_patron": (
+            {"ec_crudo_us_cm": patron.get("ec_crudo_us_cm"), "ec_us_cm": patron.get("ec_us_cm"), "timestamp": patron["timestamp"]}
+            if patron else None
+        ),
+        "tds_factor": float(config["tds_factor"]),
         "tds_solicitud": {
             "id": solicitud,
             "atendida_id": atendida,
@@ -601,7 +737,7 @@ def solicitar_medicion_tds(datos: TdsSolicitudIn, usuario: dict = Depends(verifi
 
 CALIBRACION_DEFECTO = {k: v for k, v in CONFIG_DEFECTO.items() if k.startswith("suelo_")}
 CAL_MUESTRAS = 8            # últimas lecturas que se promedian
-CAL_VENTANA_S = 120         # solo cuentan lecturas de los últimos 2 min (la placa envía cada ~10 s)
+CAL_VENTANA_S = 420         # solo cuentan lecturas de los últimos 7 min (la placa envía cada ~60 s desde el firmware v3.13)
 CAL_MIN_MUESTRAS = 3
 CAL_DISPERSION_MAX = 100    # cuentas de ADC: lecturas dentro de este margen cuentan como estables
 CAL_SEPARACION_MIN = 200    # diferencia mínima seco - húmedo; menos que eso no sirve para medir
@@ -611,6 +747,191 @@ CAL_VALOR_MIN, CAL_VALOR_MAX = 100, 4000  # fuera de esto el sensor está descon
 def _calibracion_de(config: dict) -> dict:
     return {k: int(config[k]) for k in CALIBRACION_DEFECTO}
 
+
+
+# --- Fertilizante: calibración del TDS y guía de dosificación ---
+
+TDS_CAL_VENTANA_S = 600      # la medición usada para calibrar debe ser de los últimos 10 min
+TDS_FACTOR_MIN, TDS_FACTOR_MAX = 0.3, 3.0
+TDS_EC_CRUDA_MIN = 50        # por debajo la sonda casi no lee: no sirve para calcular un factor
+GUIA_VENTANA_S = 6 * 3600    # una medición más vieja que esto se avisa como desactualizada
+
+
+def _a_utc(ts: datetime) -> datetime:
+    return ts.replace(tzinfo=timezone.utc) if ts.tzinfo is None else ts
+
+
+@app.post("/api/tds/calibrar")
+def calibrar_tds(datos: TdsCalibrarIn, usuario: dict = Depends(verificar_usuario)):
+    """
+    Fija el factor del TDS: factor = valor real / lectura cruda de la sonda (un punto, multiplicativo).
+    origen "patron": se usa la última medición pedida como "patron" (sonda en la solución de referencia).
+    origen "medidor": se usa la última medición de los últimos 10 min, comparada con un medidor de referencia.
+    """
+    dispositivo_id = _dispositivo_de_la_peticion(usuario)
+    doc = _ultima_tds(dispositivo_id, solo_patron=True) if datos.origen == "patron" else _ultima_tds(dispositivo_id)
+    limite = datetime.now(timezone.utc) - timedelta(seconds=TDS_CAL_VENTANA_S)
+    if not doc or _a_utc(doc["timestamp"]) < limite:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "No hay una medición reciente (últimos 10 min). "
+                + ("Pon la sonda en la solución patrón y pulsa «Medir solución patrón»." if datos.origen == "patron"
+                   else "Pulsa «Medir ahora» y compara con tu medidor.")
+            ),
+        )
+    cruda = doc.get("ec_crudo_us_cm")
+    if cruda is None:
+        raise HTTPException(status_code=409, detail="La placa no envía la lectura sin ajuste. Actualiza al firmware v3.12.")
+    if cruda < TDS_EC_CRUDA_MIN:
+        raise HTTPException(status_code=422, detail=f"La sonda casi no lee ({cruda:.0f} µS/cm). Revisa que esté dentro de la solución.")
+    factor = round(datos.referencia_us / cruda, 4)
+    if not TDS_FACTOR_MIN <= factor <= TDS_FACTOR_MAX:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"El factor calculado ({factor}) está fuera de {TDS_FACTOR_MIN}–{TDS_FACTOR_MAX}: la sonda lee {cruda:.0f} µS/cm "
+                f"y la referencia es {datos.referencia_us:.0f}. Revisa la sonda, la solución o el valor ingresado."
+            ),
+        )
+    col_config.update_one(
+        {"dispositivo_id": dispositivo_id},
+        {"$set": {"tds_factor": factor, "tds_calibrado_en": datetime.now(timezone.utc)}},
+    )
+    return {"status": "tds_calibrado", "factor": factor, "lectura_cruda_us": cruda, "referencia_us": datos.referencia_us}
+
+
+@app.post("/api/tds/restablecer")
+def restablecer_tds(usuario: dict = Depends(verificar_usuario)):
+    dispositivo_id = _dispositivo_de_la_peticion(usuario)
+    _config_publica(dispositivo_id)
+    col_config.update_one({"dispositivo_id": dispositivo_id}, {"$set": {"tds_factor": 1.0, "tds_calibrado_en": datetime.now(timezone.utc)}})
+    return {"status": "tds_restablecido", "factor": 1.0}
+
+
+@app.put("/api/fertilizante")
+def guardar_fertilizante(datos: FertilizanteIn, usuario: dict = Depends(verificar_usuario)):
+    dispositivo_id = _dispositivo_de_la_peticion(usuario)
+    anterior = _config_publica(dispositivo_id)
+    cambios = datos.model_dump()
+    if datos.fert_tipo == "organico":
+        cambios["fert_unidad"] = "ml" if datos.fert_unidad not in ("g", "ml") else datos.fert_unidad
+    # Al cambiar de tipo se vuelve al valor de referencia de ese producto; si no cambia, se conserva lo aprendido
+    if datos.fert_tipo != anterior["fert_tipo"]:
+        cambios["fert_us_por_g_l"] = PRODUCTOS_FERTILIZANTE[datos.fert_tipo]["us_por_dosis"]
+    col_config.update_one({"dispositivo_id": dispositivo_id}, {"$set": cambios})
+    return {"status": "fertilizante_guardado", **cambios}
+
+
+@app.post("/api/fertilizante/aprender")
+def aprender_producto(datos: AprenderProductoIn, usuario: dict = Depends(verificar_usuario)):
+    """
+    Afina cuántos µS/cm sube la EC por cada g/L del producto real: compara la última medición de «Agua sola»
+    con la última de «Con fertilizante» (posterior) y los gramos que se disolvieron en el tanque.
+    """
+    dispositivo_id = _dispositivo_de_la_peticion(usuario)
+    config = _config_publica(dispositivo_id)
+    if not PRODUCTOS_FERTILIZANTE.get(config["fert_tipo"], {}).get("verificable", True):
+        raise HTTPException(status_code=409, detail="Este tipo de fertilizante no se puede comprobar con la sonda (no es una sal que conduzca de forma confiable).")
+    antes = _ultima_tds(dispositivo_id, tipo="agua")
+    despues = _ultima_tds(dispositivo_id, tipo="fertilizante")
+    limite = datetime.now(timezone.utc) - timedelta(seconds=GUIA_VENTANA_S)
+    if not antes or not despues or _a_utc(despues["timestamp"]) <= _a_utc(antes["timestamp"]):
+        raise HTTPException(
+            status_code=409,
+            detail="Haz primero «Medir · Agua sola», disuelve el producto y mide «Con fertilizante» (en ese orden).",
+        )
+    if _a_utc(antes["timestamp"]) < limite:
+        raise HTTPException(status_code=409, detail="La medición de agua sola es de hace más de 6 h. Repite el procedimiento.")
+    ec_antes, ec_despues = antes.get("ec_us_cm"), despues.get("ec_us_cm")
+    if ec_antes is None or ec_despues is None:
+        raise HTTPException(status_code=409, detail="Faltan valores de EC en las mediciones.")
+    delta = ec_despues - ec_antes
+    if delta < 50:
+        raise HTTPException(
+            status_code=422,
+            detail=f"La EC casi no subió ({delta:.0f} µS/cm). Revisa que el producto esté bien disuelto y que la sonda esté dentro del agua.",
+        )
+    g_por_l = datos.gramos / float(config["tanque_litros"])
+    valor = round(delta / g_por_l)
+    if not 50 <= valor <= 5000:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Resultado fuera de lo razonable ({valor} µS/cm por g/L). Revisa los gramos y el volumen del tanque.",
+        )
+    col_config.update_one({"dispositivo_id": dispositivo_id}, {"$set": {"fert_us_por_g_l": valor}})
+    return {"status": "producto_aprendido", "fert_us_por_g_l": valor, "delta_ec_us": round(delta), "gramos": datos.gramos}
+
+
+def calcular_guia(ec_actual: float, ec_agua: Optional[float], meta: float, litros: float, us_por_g_l: float, banda: float = 0.20) -> dict:
+    """
+    Compara la EC medida con la esperada para la dosis de la etiqueta.
+    Débil:  gramos extra = (esperada - EC) / (uS por g/L) * litros
+    Fuerte: se retira r litros de solución y se repone con agua sola:
+            esperada = (EC (V - r) + EC_agua r) / V   ->   r = V (EC - esperada) / (EC - EC_agua)
+    """
+    if ec_actual < meta * (1 - banda):
+        extra = (meta - ec_actual) / us_por_g_l * litros
+        return {"accion": "agregar", "extra_cantidad": round(extra, 2)}
+    if ec_actual > meta * (1 + banda):
+        base = ec_agua if (ec_agua is not None and ec_agua < meta) else 0.0
+        litros_reemplazar = litros * (ec_actual - meta) / (ec_actual - base)
+        return {"accion": "diluir", "litros_reemplazar": round(min(litros, litros_reemplazar), 2)}
+    return {"accion": "ok"}
+
+
+@app.get("/api/fertilizante/guia")
+def guia_fertilizante(usuario: dict = Depends(verificar_usuario)):
+    """
+    Cuánto producto poner en el tanque (dosis de la etiqueta x litros) y, si hay una medición con fertilizante,
+    si la mezcla quedó como se esperaba.
+    """
+    dispositivo_id = _dispositivo_de_la_peticion(usuario)
+    config = _config_publica(dispositivo_id)
+    tipo = config["fert_tipo"] if config["fert_tipo"] in PRODUCTOS_FERTILIZANTE else "balanceado"
+    producto = PRODUCTOS_FERTILIZANTE[tipo]
+    litros = float(config["tanque_litros"])
+    dosis = float(config["fert_dosis"])
+    unidad = config["fert_unidad"]
+    us = float(config["fert_us_por_g_l"])
+    parametros = {"tanque_litros": litros, "fert_tipo": tipo, "fert_dosis": dosis, "fert_unidad": unidad, "fert_us_por_g_l": us}
+    productos = [{"id": k, **v} for k, v in PRODUCTOS_FERTILIZANTE.items()]
+
+    agua = _ultima_tds(dispositivo_id, tipo="agua")
+    ec_agua = float(agua["ec_us_cm"]) if agua and agua.get("ec_us_cm") is not None else None
+    esperada = (ec_agua or 0.0) + dosis * us if producto["verificable"] else None
+    respuesta = {
+        "parametros": parametros,
+        "productos": productos,
+        "cantidad_total": round(dosis * litros, 2),
+        "unidad": unidad,
+        "verificable": producto["verificable"],
+        "ec_esperada_us": round(esperada) if esperada is not None else None,
+        "ec_agua_us": ec_agua,
+        "aviso_sales": bool(esperada is not None and esperada > EC_MAX_ROSAS_US),
+        "ec_max_rosas_us": EC_MAX_ROSAS_US,
+        "verificacion": None,
+    }
+    if not producto["verificable"]:
+        return respuesta
+
+    doc = _ultima_tds(dispositivo_id, tipo="fertilizante")
+    if not doc or doc.get("ec_us_cm") is None:
+        return respuesta
+    if agua and _a_utc(doc["timestamp"]) <= _a_utc(agua["timestamp"]):
+        return respuesta   # la última medición del tanque es de agua sola: todavía no hay mezcla que verificar
+    edad_min = (datetime.now(timezone.utc) - _a_utc(doc["timestamp"])).total_seconds() / 60
+    ec = float(doc["ec_us_cm"])
+    guia = calcular_guia(ec, ec_agua, esperada, litros, us)
+    respuesta["verificacion"] = {
+        "estado": {"ok": "ok", "agregar": "debil", "diluir": "fuerte"}[guia["accion"]],
+        "ec_actual_us": ec,
+        "edad_min": round(edad_min),
+        "desactualizada": edad_min * 60 > GUIA_VENTANA_S,
+        "sobre_limite_rosas": ec > EC_MAX_ROSAS_US,
+        **{k: v for k, v in guia.items() if k != "accion"},
+    }
+    return respuesta
 
 @app.post("/api/calibracion/capturar")
 def capturar_calibracion(datos: CalibracionIn, usuario: dict = Depends(verificar_usuario)):
@@ -629,7 +950,7 @@ def capturar_calibracion(datos: CalibracionIn, usuario: dict = Depends(verificar
             detail="La placa no está enviando la lectura cruda. Revisa que esté conectada y que tenga el firmware con calibración.",
         )
     # Se toma solo la racha estable más reciente: si acabas de mover el sensor, las lecturas de antes del
-    # cambio (en la tierra, por ejemplo) se descartan solas y bastan unas 3 lecturas nuevas (~30 s).
+    # cambio (en la tierra, por ejemplo) se descartan solas y bastan unas 3 lecturas nuevas (~3 min con envíos cada 60 s).
     valores = []
     for d in recientes:  # de la más nueva a la más vieja
         candidato = valores + [d[campo]]
@@ -643,7 +964,7 @@ def capturar_calibracion(datos: CalibracionIn, usuario: dict = Depends(verificar
             status_code=409,
             detail=(
                 f"La lectura todavía no es estable (varía {variacion} cuentas en las últimas lecturas). "
-                "Deja el sensor quieto unos 30 s y vuelve a intentarlo."
+                "Deja el sensor quieto unos 3 min (la placa envía una lectura por minuto) y vuelve a intentarlo."
             ),
         )
     valor = round(sum(valores) / len(valores))
@@ -807,12 +1128,15 @@ def _resumir(docs: list) -> dict:
     co2s = [d["co2_ppm"] for d in docs if d.get("co2_ppm") is not None]
     ts_a = [d["temp_suelo_a"] for d in docs if d.get("temp_suelo_a") is not None]
     ts_b = [d["temp_suelo_b"] for d in docs if d.get("temp_suelo_b") is not None]
+    phs = [d["ph_suelo"] for d in docs if d.get("ph_suelo") is not None]
+    hum_rs = [d["humedad_rs485"] for d in docs if d.get("humedad_rs485") is not None]
+    tmp_rs = [d["temp_rs485"] for d in docs if d.get("temp_rs485") is not None]
     # Litros: la placa informa lo regado desde el último envío confirmado, así que la suma del día es exacta.
     hay_litros = any(d.get("litros_a") is not None or d.get("litros_b") is not None for d in docs)
     litros_a = sum(d.get("litros_a") or 0 for d in docs)
     litros_b = sum(d.get("litros_b") or 0 for d in docs)
 
-    minutos = {"riego_a": 0.0, "riego_b": 0.0, "ventilador": 0.0, "hr_alta": 0.0, "temp_fuera": 0.0, "co2_alto": 0.0}
+    minutos = {"riego_a": 0.0, "riego_b": 0.0, "ventilador": 0.0, "hr_alta": 0.0, "temp_fuera": 0.0, "co2_alto": 0.0, "ph_fuera": 0.0}
     for i, d in enumerate(docs[:-1]):
         seg = min((docs[i + 1]["timestamp"] - d["timestamp"]).total_seconds(), MAX_HUECO_S)
         if seg <= 0:
@@ -831,6 +1155,8 @@ def _resumir(docs: list) -> dict:
             minutos["temp_fuera"] += m
         if (d.get("co2_ppm") or 0) > CO2_ALTO:
             minutos["co2_alto"] += m
+        if d.get("ph_suelo") is not None and clasificar_ph(d["ph_suelo"]) != "optimo":
+            minutos["ph_fuera"] += m
 
     resumen = {
         "lecturas": n,
@@ -852,6 +1178,12 @@ def _resumir(docs: list) -> dict:
         "temp_suelo_b_prom": round(sum(ts_b) / len(ts_b), 1) if ts_b else None,
         "riego_litros_a": round(litros_a, 4) if hay_litros else None,
         "riego_litros_b": round(litros_b, 4) if hay_litros else None,
+        "ph_prom": round(sum(phs) / len(phs), 2) if phs else None,
+        "ph_min": round(min(phs), 1) if phs else None,
+        "ph_max": round(max(phs), 1) if phs else None,
+        "ph_fuera_min": round(minutos["ph_fuera"], 1),
+        "humedad_rs485_prom": round(sum(hum_rs) / len(hum_rs), 1) if hum_rs else None,
+        "temp_rs485_prom": round(sum(tmp_rs) / len(tmp_rs), 1) if tmp_rs else None,
     }
 
     atenciones, grave = [], False
@@ -867,6 +1199,8 @@ def _resumir(docs: list) -> dict:
         atenciones.append("Temperatura fuera del rango ideal")
     if minutos["co2_alto"] >= 30:
         atenciones.append("CO₂ alto (conviene ventilar)")
+    if minutos["ph_fuera"] >= 120:
+        atenciones.append(f"pH del suelo fuera de {PH_ROSAS_MIN}–{PH_ROSAS_MAX}")
 
     resumen["atenciones"] = atenciones
     resumen["estado"] = "rojo" if grave else ("amarillo" if atenciones else "verde")
@@ -910,7 +1244,7 @@ def historial_mes(
         {
             "_id": 0, "timestamp": 1, "temperatura": 1, "humedad_aire": 1, "nivel_tanque": 1,
             "bomba_a": 1, "bomba_b": 1, "valvula_activa": 1, "ventilador": 1,
-            "co2_ppm": 1, "litros_a": 1, "litros_b": 1,
+            "co2_ppm": 1, "litros_a": 1, "litros_b": 1, "ph_suelo": 1,
         },
     ).sort("timestamp", 1)
     for d in cursor:
@@ -967,6 +1301,9 @@ def historial_dia(
             "co2": _num(d, "co2_ppm"),
             "tsuelo_a": _num(d, "temp_suelo_a"),
             "tsuelo_b": _num(d, "temp_suelo_b"),
+            "ph": _num(d, "ph_suelo"),
+            "hum_rs485": _num(d, "humedad_rs485"),
+            "temp_rs485": _num(d, "temp_rs485"),
         }
         for d in docs[::paso]
     ]
@@ -1120,8 +1457,12 @@ def exportar_lecturas(
         ("co2_ppm", ("co2_ppm",)),
         ("temp_suelo_a", ("temp_suelo_a",)),
         ("temp_suelo_b", ("temp_suelo_b",)),
+        ("humedad_rs485", ("humedad_rs485",)),
+        ("temp_rs485", ("temp_rs485",)),
+        ("ph_suelo", ("ph_suelo",)),
         ("tds_ppm", ("tds_ppm",)),
         ("ec_us_cm", ("ec_us_cm",)),
+        ("ec_crudo_us_cm", ("ec_crudo_us_cm",)),
         ("vpd_kpa", ("vpd_kpa",)),
         ("etc_a_mm_dia", ("etc_a",)),
         ("etc_b_mm_dia", ("etc_b",)),

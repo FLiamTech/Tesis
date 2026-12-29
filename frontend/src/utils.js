@@ -1,4 +1,4 @@
-import { CO2, RANGO_TEMP_SUELO, RANGO_TEMPERATURA, TANQUE, TDS, UMBRAL_HONGOS, ZONAS } from './constantes.js'
+import { CO2, PH_ROSAS, PH_ROSAS_TEXTO, RANGO_TEMP_SUELO, RANGO_TEMPERATURA, TANQUE, TDS, TDS_FERT, UMBRAL_HONGOS, ZONAS } from './constantes.js'
 
 export const limitar = (valor, minimo, maximo) => Math.min(maximo, Math.max(minimo, valor))
 
@@ -75,6 +75,9 @@ export function normalizarLectura(item) {
     co2_ppm: aNumero(item.co2_ppm),
     temp_suelo_a: aNumero(item.temp_suelo_a),
     temp_suelo_b: aNumero(item.temp_suelo_b),
+    ph_suelo: aNumero(item.ph_suelo),
+    humedad_rs485: aNumero(item.humedad_rs485),
+    temp_rs485: aNumero(item.temp_rs485),
   }
 }
 
@@ -147,15 +150,26 @@ export function estadoCO2(valor) {
   return { texto: 'Normal', tono: 'ok' }
 }
 
+export function estadoPh(valor) {
+  if (valor < PH_ROSAS.min) return { texto: 'Ácido', tono: 'alerta' }
+  if (valor > PH_ROSAS.max) return { texto: 'Alcalino', tono: 'alerta' }
+  return { texto: 'Óptimo', tono: 'ok' }
+}
+
 export function estadoTempSuelo(valor) {
   if (valor < RANGO_TEMP_SUELO.min) return { texto: 'Fría', tono: 'info' }
   if (valor > RANGO_TEMP_SUELO.max) return { texto: 'Cálida', tono: 'alerta' }
   return { texto: 'Óptima', tono: 'ok' }
 }
 
-// Con fertilizante el TDS sube a propósito, así que solo se informa; el agua sola sí se clasifica
+// Agua sola: se clasifica como agua de riego. Con fertilizante el TDS sube a propósito, así que se clasifica con otra escala (dosis)
 export function estadoTds(ppm, tipo) {
-  if (tipo === 'fertilizante') return { texto: 'Con fertilizante', tono: 'info' }
+  if (tipo === 'fertilizante') {
+    if (ppm >= TDS_FERT.limite) return { texto: 'Muy fuerte', tono: 'peligro' }
+    if (ppm > TDS_FERT.optimo) return { texto: 'Fuerte', tono: 'alerta' }
+    if (ppm >= TDS_FERT.suave) return { texto: 'Dosis óptima', tono: 'ok' }
+    return { texto: 'Dosis suave', tono: 'info' }
+  }
   if (ppm > TDS.alto) return { texto: 'Salina', tono: 'peligro' }
   if (ppm > TDS.bueno) return { texto: 'Atención', tono: 'alerta' }
   return { texto: 'Buena', tono: 'ok' }
@@ -186,6 +200,11 @@ export function calcularAlertas(ultima, config) {
   }
   if (ultima.co2_ppm != null && ultima.co2_ppm > CO2.alto) {
     alertas.push(`CO₂ equivalente en ${ultima.co2_ppm.toFixed(0)} ppm (aproximado): conviene ventilar el invernadero.`)
+  }
+  if (ultima.ph_suelo != null && (ultima.ph_suelo < PH_ROSAS.min || ultima.ph_suelo > PH_ROSAS.max)) {
+    alertas.push(
+      `pH del suelo en ${ultima.ph_suelo.toFixed(1)}, fuera del rango de referencia para rosas (${PH_ROSAS_TEXTO}).`,
+    )
   }
   for (const zona of ZONAS) {
     const t = ultima[`temp_suelo_${zona.id}`]
