@@ -1,0 +1,35 @@
+# Blueprint de Render. Va en la RAÍZ del repositorio (junto a las carpetas backend y frontend).
+services:
+  - type: web
+    name: invernadero-api
+    runtime: python
+    plan: free
+    region: virginia          # EE. UU. este: la más cercana a Ecuador. Pon tu clúster de Atlas también en us-east
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.8"
+      - key: ENTORNO
+        value: produccion
+      - key: CONFIAR_PROXY
+        value: "1"
+      - key: DB_NAME
+        value: invernadero_iot
+      - key: JWT_EXPIRE_MINUTES
+        value: "480"
+      - key: JWT_SECRET_KEY      # Render lo genera solo (256 bits)
+        generateValue: true
+      # Los siguientes los escribes tú en el panel de Render al crear el Blueprint:
+      - key: MONGO_URI
+        sync: false
+      - key: ORIGENES_PERMITIDOS
+        sync: false
+      - key: APPSCRIPT_URL
+        sync: false
+      - key: APPSCRIPT_TOKEN
+        sync: false
+      - key: APPSCRIPT_NOMBRE
+        value: Invernadero de Rosas

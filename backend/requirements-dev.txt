@@ -1,0 +1,3 @@
+# Solo para tu PC (simulador y verificar_puente.py). El servidor NO lo instala.
+-r requirements.txt
+requests>=2.31
